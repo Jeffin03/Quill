@@ -8,7 +8,7 @@ An AI-powered fanfic co-writing studio. You direct the story, the AI writes the 
 - **Branching narratives** — fork timelines from any message, switch between branches, rewind
 - **Context cards** — character, relationship, plot, world, arc tracking with auto-extraction
 - **Comic creation** — vertical scroll panel grid with captions, speech bubbles, per-panel aspect ratios, and image generation
-- **Scene → comic panels** — pick a story passage (or paste a scene) and break it into a few ordered panels with dialogue, captions and visual prompts; includes a manhwa / manga / western comic director layer for shot variety, blocking, character consistency and movement, and supports explicit scenes end-to-end
+- **Scene → comic panels** — pick a story passage (or paste a scene) and break it into a few ordered sub-panels with dialogue, captions and visual prompts; compose them into a manhwa-style **page layout** (hero + two, 2×2 grid, tall-left asymmetric, triptych, webtoon flow, etc.) or standalone vertical panels. Includes a manhwa / manga / western comic director layer with explicit shot/composition anchors to prevent random crops, and supports explicit scenes end-to-end
 - **Character reference images** — reference images on character cards are sent to vision-capable planning models and feed the visual style prompt injected into every panel
 - **Scene visualization** — generate images for any passage using NIM or ComfyUI
 - **Content sanitization** — gated API support with uncensored rewrite pipeline
@@ -80,6 +80,8 @@ Restart the bridge whenever you change `COMFY_BRIDGE_TOKEN`.
 For explicit panels, image prompts are sent straight to your local ComfyUI model without filtering. *Script planning* (breaking a scene into panels) uses whichever text model is routed for **Prompts & Comic Script** — OpenRouter, LM Studio, Ollama, etc.; there is no local-only requirement. If the chosen model refuses, Quill falls back to a configured local text model when one is available.
 
 **Direction craft:** the **Direction** selector in the scene modal defaults to *Manhwa / Webtoon* and applies a built-in artist/director prompt (varied shot grammar, blocking/eyelines, character-consistency anchors, movement continuity, ink/cel-shading craft, and adult manhwa framing for sensual/explicit scenes). *Manga* and *Western comic* presets are also available.
+
+**Page layouts & framing anchors:** **Page format** defaults to *Manhwa page*, where the planner picks a sub-panel arrangement suited to the panel count and assigns each sub-panel a `shotType`, `composition`, and `mustShow` list. Those anchors are injected into the final ComfyUI prompt and paired with anti-crop negative terms so a whole beat doesn't collapse into a random isolated eye or hand. Each sub-panel is generated individually and arranged in the browser with comic gutters.
 
 **Reference images:** character card reference images are passed to vision-capable planning models (with a text-only fallback) and used when generating each character's reusable `stylePrompt`. ComfyUI generation itself is text-conditioned for now; direct image conditioning (IP-Adapter / PuLID / ControlNet) would require installing those custom nodes and models in ComfyUI.
 

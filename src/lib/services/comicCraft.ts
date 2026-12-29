@@ -27,6 +27,129 @@ export const DIRECTION_OPTIONS: { id: ComicDirection; label: string; hint: strin
 	}
 ];
 
+export interface PageLayout {
+	id: string;
+	label: string;
+	description: string;
+	minPanels: number;
+	maxPanels: number;
+	/** Tailwind grid/flex classes for the page container. */
+	gridClass: string;
+	/** Per-panel placement classes (index-aligned). */
+	panelClasses: string[];
+	/** Per-panel aspect classes used inside composed pages instead of panel.aspectRatio. */
+	cellAspectClasses?: string[];
+	/** When true, cells are sized by the grid rows and panels fill their height. */
+	fixedRowHeight?: boolean;
+}
+
+export const PAGE_LAYOUTS: PageLayout[] = [
+	{
+		id: 'single',
+		label: 'Single full panel',
+		description: 'one full-width panel',
+		minPanels: 1,
+		maxPanels: 1,
+		gridClass: 'grid grid-cols-1',
+		panelClasses: ['']
+	},
+	{
+		id: 'split-vertical',
+		label: 'Vertical split',
+		description: 'two tall sub-panels side by side',
+		minPanels: 2,
+		maxPanels: 2,
+		gridClass: 'grid grid-cols-2 gap-1.5',
+		panelClasses: ['', ''],
+		cellAspectClasses: ['aspect-[3/4]', 'aspect-[3/4]']
+	},
+	{
+		id: 'split-horizontal',
+		label: 'Horizontal split',
+		description: 'two wide sub-panels stacked top and bottom',
+		minPanels: 2,
+		maxPanels: 2,
+		gridClass: 'grid grid-cols-1 gap-1.5',
+		panelClasses: ['', ''],
+		cellAspectClasses: ['aspect-[16/9]', 'aspect-[16/9]']
+	},
+	{
+		id: 'hero-and-two',
+		label: 'Hero + two below',
+		description: 'a wide establishing sub-panel across the top, two smaller sub-panels below',
+		minPanels: 3,
+		maxPanels: 3,
+		gridClass: 'grid grid-cols-2 gap-1.5',
+		panelClasses: ['col-span-2', '', ''],
+		cellAspectClasses: ['aspect-[16/9]', 'aspect-[4/3]', 'aspect-[4/3]']
+	},
+	{
+		id: 'asymmetric',
+		label: 'Tall left + two right',
+		description: 'one tall full-height sub-panel on the left, two stacked sub-panels on the right',
+		minPanels: 3,
+		maxPanels: 3,
+		gridClass: 'grid grid-cols-[1.1fr_0.9fr] auto-rows-[190px] gap-1.5',
+		panelClasses: ['row-span-2', '', ''],
+		fixedRowHeight: true
+	},
+	{
+		id: 'triptych',
+		label: 'Three-column strip',
+		description: 'three tall narrow sub-panels in a horizontal strip',
+		minPanels: 3,
+		maxPanels: 3,
+		gridClass: 'grid grid-cols-3 gap-1.5',
+		panelClasses: ['', '', ''],
+		cellAspectClasses: ['aspect-[2/3]', 'aspect-[2/3]', 'aspect-[2/3]']
+	},
+	{
+		id: 'grid-2x2',
+		label: '2×2 grid',
+		description: 'four sub-panels in a two-by-two grid',
+		minPanels: 4,
+		maxPanels: 4,
+		gridClass: 'grid grid-cols-2 gap-1.5',
+		panelClasses: ['', '', '', ''],
+		cellAspectClasses: ['aspect-[4/3]', 'aspect-[4/3]', 'aspect-[4/3]', 'aspect-[4/3]']
+	},
+	{
+		id: 'grid-2x3',
+		label: '2×3 grid',
+		description: 'six sub-panels in a two-column by three-row grid',
+		minPanels: 5,
+		maxPanels: 6,
+		gridClass: 'grid grid-cols-2 gap-1.5',
+		panelClasses: ['', '', '', '', '', ''],
+		cellAspectClasses: Array(6).fill('aspect-[4/3]')
+	},
+	{
+		id: 'webtoon-stack',
+		label: 'Webtoon flow',
+		description:
+			'full-width panels stacked vertically with alternating narrower offset panels, for a scrolling webtoon rhythm',
+		minPanels: 2,
+		maxPanels: 6,
+		gridClass: 'flex flex-col gap-1.5',
+		panelClasses: [
+			'w-full',
+			'w-[88%] self-end',
+			'w-[92%]',
+			'w-[85%] self-end',
+			'w-full',
+			'w-[90%] self-start'
+		]
+	}
+];
+
+export function layoutsForCount(count: number): PageLayout[] {
+	return PAGE_LAYOUTS.filter((l) => count >= l.minPanels && count <= l.maxPanels);
+}
+
+export function getPageLayout(id?: string): PageLayout | undefined {
+	return PAGE_LAYOUTS.find((l) => l.id === id);
+}
+
 const MANHWA_CRAFT = `DIRECTOR'S CRAFT — KOREAN MANHWA / WEBTOON:
 Think like a published manhwa artist and storyboard director, not a generic stock illustrator.
 - Panel grammar: vary the camera deliberately across the sequence. Use a mix of establishing wide shots with environmental framing, low-angle power shots, medium two-shots, over-the-shoulder views, tight facial/eye close-ups, and detail inserts (hands, fabric, jewelry, thigh-highs, a glance). Never repeat the same centered medium shot for every panel.
@@ -63,6 +186,28 @@ export function buildDirectorNotes(
 				: MANHWA_CRAFT;
 	const sensual = direction === 'manhwa' ? `\n\n${MANHWA_SENSUAL[contentMode]}` : '';
 	return base + sensual;
+}
+
+/** Director notes for composing a multi-sub-panel page rather than isolated images. */
+export function buildLayoutNotes(layout: PageLayout | undefined, count: number): string {
+	if (!layout || layout.id === 'single' || count <= 1) {
+		return `PAGE LAYOUT: a single full panel. Its shot must show the whole described beat clearly — never collapse the scene to an isolated eye, hand, or random body-part crop.`;
+	}
+	return `PAGE LAYOUT: one comic page composed of ${count} sub-panels in a "${layout.label}" arrangement (${layout.description}).
+- Choose "layout": "${layout.id}".
+- Fit each sub-panel's shot to its cell: wide/hero cells carry establishing or two-shot framing; tall narrow cells carry vertical figure shots; small cells carry reactions or deliberate detail inserts.
+- Each sub-panel must show a distinct beat of the SAME continuous scene, with consistent character appearance and pose continuity from one sub-panel to the next.
+- In every sub-panel's "composition", state what is actually inside the frame (who is foreground/background, left/right, full body vs waist-up, background elements). In "mustShow", list the concrete elements that must be visible. The image prompt must obey this framing — do NOT collapse a beat into a random extreme close-up of an eye or isolated detail unless that sub-panel is explicitly a detail insert.`;
+}
+
+/**
+ * Extra negative terms when a panel is not intentionally a detail/close-up,
+ * to stop SDXL from drifting to a disconnected eye or body-part crop.
+ */
+export function antiCropNegative(shotType?: string): string {
+	const s = (shotType || '').toLowerCase();
+	if (/detail|insert|close-up|closeup|extreme|eye|hand|macro/.test(s)) return '';
+	return 'extreme close-up, isolated eye, only an eye, disembodied body part, cropped face, only a hand, out of frame';
 }
 
 /**

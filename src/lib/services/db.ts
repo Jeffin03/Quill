@@ -316,6 +316,15 @@ export async function deleteCharacter(id: string): Promise<void> {
 
 // ── Comics ─────────────────────────────
 
+export interface ComicPage {
+	id: string;
+	/** Layout id from comicCraft PAGE_LAYOUTS, e.g. "hero-and-two", "grid-2x2". */
+	layout: string;
+	panelIds: string[];
+	title?: string;
+	createdAt: string;
+}
+
 export interface Comic {
 	id: string;
 	storyId: string;
@@ -325,6 +334,8 @@ export interface Comic {
 	directionStyle?: string;
 	/** Last used content mode: faithful / suggestive / explicit. */
 	contentMode?: string;
+	/** Optional composed pages grouping panels into sub-panel layouts. */
+	pages?: ComicPage[];
 	panels: ComicPanel[];
 	createdAt: string;
 	updatedAt: string;
@@ -336,6 +347,11 @@ export interface ComicPanel {
 	dialogue: string;
 	/** Optional narration caption, rendered above the panel. */
 	caption?: string;
+	/** Planned camera/shot type, e.g. "medium two-shot", "detail insert". */
+	shotType?: string;
+	/** Explicit blocking/composition anchor to prevent random crops. */
+	composition?: string;
+	mustShow?: string[];
 	/** Visual prompt for this panel. Combined with art style + character prompts at render time. */
 	prompt: string;
 	imageBase64: string;

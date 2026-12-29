@@ -40,6 +40,8 @@ export function getImageEntry(config: AppConfig): APIEntry | undefined {
 export interface GenerateImageOptions {
 	prompt: string;
 	negativePrompt?: string;
+	/** Extra negative terms appended to the configured negative prompt. */
+	extraNegativePrompt?: string;
 	/** Aspect ratio such as "3:4", "1:1" or "16:9". Defaults to 3:4 for portraits. */
 	aspectRatio?: string;
 	/** Explicit pixel overrides (multiples of 8 recommended). */
@@ -311,7 +313,9 @@ function buildComfyWorkflow(options: GenerateImageOptions, model: string) {
 		7: {
 			class_type: 'CLIPTextEncode',
 			inputs: {
-				text: options.negativePrompt?.trim() || DEFAULT_NEGATIVE_PROMPT,
+				text: [options.negativePrompt?.trim() || DEFAULT_NEGATIVE_PROMPT, options.extraNegativePrompt?.trim()]
+					.filter(Boolean)
+					.join(', '),
 				clip: [clipNode, clipNode === '10' ? 0 : 1]
 			}
 		},

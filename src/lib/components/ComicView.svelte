@@ -6,7 +6,7 @@
 	import * as imageGen from '$lib/services/imageGen';
 	import * as comicEngine from '$lib/services/comicEngine';
 	import { addToast } from '$lib/stores';
-	import { escapeHtml, truncate } from '$lib/utils';
+	import { escapeHtml, truncate, uuid } from '$lib/utils';
 	import {
 		X,
 		Plus,
@@ -62,6 +62,8 @@
 	let editingPanel = $state<ComicPanel | null>(null);
 	let panelScene = $state('');
 	let panelCaption = $state('');
+	let panelShotType = $state('');
+	let panelComposition = $state('');
 	let panelDialogue = $state('');
 	let panelPrompt = $state('');
 	let panelAspect = $state('3:4');
@@ -78,6 +80,7 @@
 	let sceneMessageId = $state('');
 	let sceneText = $state('');
 	let sceneCount = $state(3);
+	let sceneLayoutMode = $state<'manhwa-page' | 'single'>('manhwa-page');
 	let sceneContentMode = $state<comicEngine.ComicContentMode>('faithful');
 	let sceneDirectionStyle = $state<comicEngine.ComicDirection>('manhwa');
 	let sceneDirection = $state('');
@@ -87,6 +90,14 @@
 	let planningPanels = $state(false);
 
 	let missingCount = $derived(comic ? comic.panels.filter((p) => !p.imageBase64).length : 0);
+	let pagedIds = $derived(new Set((comic?.pages ?? []).flatMap((p) => p.panelIds)));
+	let standalonePanels = $derived(
+		comic
+			? comic.panels
+					.map((panel, i) => ({ panel, i }))
+					.filter(({ panel }) => !pagedIds.has(panel.id))
+			: []
+	);
 
 	// Load comics
 	async function init() {
@@ -169,6 +180,8 @@
 		editingPanel = null;
 		panelScene = '';
 		panelCaption = '';
+		panelShotType = '';
+		panelComposition = '';
 		panelDialogue = '';
 		panelPrompt = '';
 		panelAspect = '3:4';
@@ -180,6 +193,8 @@
 		editingPanel = panel;
 		panelScene = panel.sceneDescription;
 		panelCaption = panel.caption ?? '';
+		panelShotType = panel.shotType ?? '';
+		panelComposition = panel.composition ?? '';
 		panelDialogue = panel.dialogue;
 		panelPrompt = panel.prompt;
 		panelAspect = panel.aspectRatio || '3:4';
@@ -196,6 +211,8 @@
 		const data = {
 			sceneDescription: panelScene.trim(),
 			caption: panelCaption.trim(),
+			shotType: panelShotType.trim(),
+			composition: panelComposition.trim(),
 			dialogue: panelDialogue.trim(),
 			prompt: panelPrompt.trim(),
 			aspectRatio: panelAspect,
@@ -240,6 +257,7 @@
 		sceneMessageId = matched?.id ?? (preset ? '' : (latest?.id ?? ''));
 		sceneText = preset ?? matched?.content ?? latest?.content ?? '';
 		sceneCount = 3;
+		sceneLayoutMode = 'manhwa-page';
 		sceneContentMode = (comic?.contentMode as comicEngine.ComicContentMode) || 'faithful';
 		sceneDirectionStyle =
 			(comic?.directionStyle as comicEngine.ComicDirection) || 'manhwa';
@@ -289,6 +307,7 @@
 				artStyle: style || defaultArtStyle,
 				contentMode: sceneContentMode,
 				directionStyle: sceneDirectionStyle,
+				layoutMode: sceneLayoutMode,
 				direction: sceneDirection.trim() || undefined,
 				storyTitle: story.title,
 				storyTone: story.settings?.tone,
@@ -296,14 +315,17 @@
 			});
 
 			if (sceneReplace) {
-				await api.updateComic(comic.id, { panels: [] });
+				await api.updateComic(comic.id, { panels: [], pages: [] });
 			}
 			const added: ComicPanel[] = [];
-			for (const p of planned) {
+			for (const p of planned.panels) {
 				added.push(
 					await api.addPanel(comic.id, {
 						sceneDescription: p.sceneDescription,
 						caption: p.caption,
+						shotType: p.shotType,
+						composition: p.composition,
+						mustShow: p.mustShow,
 						dialogue: p.dialogue,
 						prompt: p.prompt,
 						aspectRatio: p.aspectRatio,
@@ -311,6 +333,21 @@
 					})
 				);
 			}
+			const pages = sceneReplace ? [] : [...(comic.pages ?? [])];
+			if (
+				sceneLayoutMode === 'manhwa-page' &&
+				planned.layout !== 'single' &&
+				added.length > 1 &&
+				comicEngine.getPageLayout(planned.layout)
+			) {
+				pages.push({
+					id: uuid(),
+					layout: planned.layout,
+					panelIds: added.map((p) => p.id),
+					createdAt: new Date().toISOString()
+				});
+			}
+			await api.updateComic(comic.id, { pages });
 			await refreshComic();
 			showSceneModal = false;
 			addToast(`${added.length} panel${added.length === 1 ? '' : 's'} planned`, 'success');
@@ -337,11 +374,15 @@
 			artStyle: comic.artStyle || defaultArtStyle,
 			characters: panelChars,
 			directionStyle: (comic.directionStyle as comicEngine.ComicDirection) || 'manhwa',
-			contentMode: (comic.contentMode as comicEngine.ComicContentMode) || 'faithful'
+			contentMode: (comic.contentMode as comicEngine.ComicContentMode) || 'faithful',
+			shotType: panel.shotType,
+			composition: panel.composition,
+			mustShow: panel.mustShow
 		});
 
 		const imageBase64 = await imageGen.generateImage({
 			prompt,
+			extraNegativePrompt: comicEngine.antiCropNegative(panel.shotType),
 			aspectRatio: panel.aspectRatio || '3:4',
 			signal
 		});
@@ -544,6 +585,20 @@
 					></textarea>
 				</div>
 
+				<div>
+					<label for="scene-layout-mode" class="text-xs text-muted-foreground block mb-1.5"
+						>Page format</label
+					>
+					<select
+						id="scene-layout-mode"
+						bind:value={sceneLayoutMode}
+						class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+					>
+						<option value="manhwa-page">Manhwa page — sub-panels in a grid / arrangement</option>
+						<option value="single">Single full panels — vertical scroll</option>
+					</select>
+				</div>
+
 				<div class="grid grid-cols-3 gap-2">
 					<div>
 						<label for="scene-count" class="text-xs text-muted-foreground block mb-1.5"
@@ -590,7 +645,13 @@
 				</div>
 				<p class="text-[10px] text-muted-foreground/70 leading-relaxed -mt-2">
 					{comicEngine.DIRECTION_OPTIONS.find((d) => d.id === sceneDirectionStyle)?.hint} — varies
-					shot types, blocking, eyelines, character consistency and movement across panels.
+					shot types, blocking, eyelines, character consistency and movement across sub-panels.
+					{#if sceneLayoutMode === 'manhwa-page'}
+						Available arrangements for {sceneCount} panels:
+						{comicEngine.layoutsForCount(sceneCount)
+							.map((l) => l.label)
+							.join(', ')}.
+					{/if}
 					{#if characters.some((c) => c.referenceImage)}
 						Character reference images are attached when your planning model supports vision.
 					{/if}
@@ -726,6 +787,45 @@
 						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
 					/>
 				</div>
+				<div class="grid grid-cols-2 gap-2">
+					<div>
+						<label for="panel-shot" class="text-xs text-muted-foreground block mb-1.5"
+							>Shot type</label
+						>
+						<input
+							id="panel-shot"
+							bind:value={panelShotType}
+							placeholder="e.g. medium two-shot"
+							class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+						/>
+					</div>
+					<div>
+						<label for="panel-aspect" class="text-xs text-muted-foreground block mb-1.5"
+							>Panel Aspect Ratio</label
+						>
+						<select
+							id="panel-aspect"
+							bind:value={panelAspect}
+							class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+						>
+							{#each comicEngine.PANEL_ASPECT_RATIOS as ratio (ratio)}
+								<option value={ratio}>{ratio}</option>
+							{/each}
+						</select>
+					</div>
+				</div>
+				<div>
+					<label for="panel-composition" class="text-xs text-muted-foreground block mb-1.5"
+						>Composition / Framing anchor</label
+					>
+					<textarea
+						id="panel-composition"
+						bind:value={panelComposition}
+						placeholder="Who is foreground/background, left/right, how much of the body is visible, background elements..."
+						rows={2}
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-none"
+					></textarea>
+				</div>
 				<div>
 					<label for="panel-dialogue" class="text-xs text-muted-foreground block mb-1.5"
 						>Dialogue / Speech Bubble</label
@@ -749,20 +849,6 @@
 						rows={2}
 						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-none"
 					></textarea>
-				</div>
-				<div>
-					<label for="panel-aspect" class="text-xs text-muted-foreground block mb-1.5"
-						>Panel Aspect Ratio</label
-					>
-					<select
-						id="panel-aspect"
-						bind:value={panelAspect}
-						class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
-					>
-						{#each comicEngine.PANEL_ASPECT_RATIOS as ratio (ratio)}
-							<option value={ratio}>{ratio}</option>
-						{/each}
-					</select>
 				</div>
 				{#if characters.length > 0}
 					<div>
@@ -810,6 +896,110 @@
 		</div>
 	</div>
 {/if}
+
+{#snippet panelTile(
+	panel: ComicPanel,
+	i: number,
+	inPage: boolean,
+	tileClass: string,
+	cellAspect: string | undefined,
+	fixedRow: boolean
+)}
+	{@const ratio = panel.aspectRatio || '3:4'}
+	<div class="{tileClass} relative group">
+		<div
+			class="relative w-full overflow-hidden bg-card {inPage
+				? 'border-2 border-black/90'
+				: 'rounded-lg border border-border shadow-lg shadow-black/30'} {cellAspect ?? ''} {fixedRow
+				? 'h-full'
+				: ''}"
+			style={cellAspect || fixedRow ? '' : `aspect-ratio: ${ratio.replace(':', ' / ')};`}
+		>
+			{#if panel.imageBase64}
+				<img
+					src="data:image/png;base64,{panel.imageBase64}"
+					alt="Panel {i + 1}"
+					class="w-full h-full object-cover"
+				/>
+			{:else}
+				<div class="w-full h-full flex items-center justify-center p-4 text-center">
+					{#if generatingPanelId === panel.id}
+						<div class="flex items-center gap-2 text-xs text-muted-foreground">
+							<LoaderCircle size={16} class="animate-spin text-primary" />
+							Generating…
+						</div>
+					{:else}
+						<div class="space-y-2">
+							{#if panel.shotType}
+								<div class="text-[10px] uppercase tracking-wider text-primary/70">
+									{panel.shotType}
+								</div>
+							{/if}
+							<p class="text-xs text-muted-foreground/80 line-clamp-4 leading-relaxed">
+								{panel.sceneDescription}
+							</p>
+							<p class="text-[10px] text-primary/60">Click 🎨 to illustrate</p>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
+			{#if panel.caption}
+				<div class="absolute top-0 inset-x-0 flex p-3 pointer-events-none">
+					<div
+						class="bg-black/80 text-[#f3e7d0] border-l-2 border-primary/70 px-3 py-2 rounded-r-lg text-[12px] italic leading-relaxed max-w-[85%] pointer-events-auto"
+					>
+						<!-- eslint-disable-next-line svelte/no-at-html-tags -- escapeHtml prevents XSS -->
+						{@html escapeHtml(panel.caption)}
+					</div>
+				</div>
+			{/if}
+
+			{#if panel.dialogue}
+				<div class="absolute inset-0 flex flex-col justify-end p-3 pointer-events-none">
+					<div
+						class="bg-black/75 text-white px-3.5 py-2 rounded-xl text-[13px] leading-relaxed max-w-[85%] pointer-events-auto
+							{i % 2 === 0 ? 'self-start rounded-bl-sm' : 'self-end rounded-br-sm'}"
+					>
+						<!-- eslint-disable-next-line svelte/no-at-html-tags -- escapeHtml prevents XSS -->
+						{@html escapeHtml(panel.dialogue)}
+					</div>
+				</div>
+			{/if}
+
+			<div
+				class="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
+			>
+				<button
+					onclick={() => openEditPanel(panel)}
+					title="Edit panel"
+					class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-black/80 transition-colors"
+				>
+					<Pencil size={13} />
+				</button>
+				<button
+					onclick={() => generatePanelImage(panel)}
+					disabled={generatingPanelId !== null || generatingAll}
+					title="Generate image"
+					class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-black/80 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+				>
+					{#if generatingPanelId === panel.id}
+						<LoaderCircle size={13} class="animate-spin" />
+					{:else}
+						🎨
+					{/if}
+				</button>
+				<button
+					onclick={() => deletePanel(panel.id)}
+					title="Delete panel"
+					class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-red-400/80 transition-colors"
+				>
+					<Trash2 size={13} />
+				</button>
+			</div>
+		</div>
+	</div>
+{/snippet}
 
 <!-- Main comic layout -->
 <div class="h-dvh flex flex-col bg-background overflow-hidden">
@@ -990,101 +1180,54 @@
 							</div>
 						</div>
 					{:else}
-						{#each comic.panels as panel, i (panel.id)}
-							{@const ratio = panel.aspectRatio || '3:4'}
-							<div
-								class="w-full {isLandscape(ratio) ? 'max-w-[520px]' : 'max-w-[360px]'} relative group"
-							>
-								<!-- Panel image / placeholder -->
-								<div
-									class="relative rounded-lg overflow-hidden border border-border bg-card shadow-lg shadow-black/30 transition-transform hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/40"
-									style="aspect-ratio: {ratio.replace(':', ' / ')};"
-								>
-									{#if panel.imageBase64}
-										<img
-											src="data:image/png;base64,{panel.imageBase64}"
-											alt="Panel {i + 1}"
-											class="w-full h-full object-cover"
-										/>
-									{:else}
-										<div class="w-full h-full flex items-center justify-center p-4 text-center">
-											{#if generatingPanelId === panel.id}
-												<div class="flex items-center gap-2 text-xs text-muted-foreground">
-													<LoaderCircle size={16} class="animate-spin text-primary" />
-													Generating…
-												</div>
-											{:else}
-												<div class="space-y-2">
-													<p class="text-xs text-muted-foreground/80 line-clamp-4 leading-relaxed">
-														{panel.sceneDescription}
-													</p>
-													<p class="text-[10px] text-primary/60">Click 🎨 to illustrate</p>
-												</div>
-											{/if}
+						<!-- Composed manhwa pages (sub-panel grid arrangements) -->
+						{#each comic.pages ?? [] as page (page.id)}
+							{@const layout = comicEngine.getPageLayout(page.layout)}
+							{#if layout}
+								<div class="w-full max-w-[640px] space-y-1.5">
+									<div class="flex items-center justify-between px-1">
+										<span class="text-[10px] uppercase tracking-widest text-muted-foreground">
+											{layout.label}
+										</span>
+									</div>
+									<div class="bg-black p-2 rounded-xl border border-border shadow-2xl">
+										<div class={layout.gridClass}>
+											{#each page.panelIds as pid, idx (pid)}
+												{@const panel = comic!.panels.find((p) => p.id === pid)}
+												{@const globalIdx = comic!.panels.findIndex((p) => p.id === pid)}
+												{#if panel}
+													{@render panelTile(
+														panel,
+														globalIdx,
+														true,
+														layout.panelClasses[idx] ?? '',
+														layout.cellAspectClasses?.[idx],
+														!!layout.fixedRowHeight
+													)}
+												{/if}
+											{/each}
 										</div>
-									{/if}
-
-									<!-- Narration caption -->
-									{#if panel.caption}
-										<div class="absolute top-0 inset-x-0 flex p-3 pointer-events-none">
-											<div
-												class="bg-black/80 text-[#f3e7d0] border-l-2 border-primary/70 px-3 py-2 rounded-r-lg text-[12px] italic leading-relaxed max-w-[85%] pointer-events-auto"
-											>
-												<!-- eslint-disable-next-line svelte/no-at-html-tags -- escapeHtml prevents XSS -->
-												{@html escapeHtml(panel.caption)}
-											</div>
-										</div>
-									{/if}
-
-									<!-- Speech bubble -->
-									{#if panel.dialogue}
-										<div class="absolute inset-0 flex flex-col justify-end p-3 pointer-events-none">
-											<div
-												class="bg-black/75 text-white px-3.5 py-2 rounded-xl text-[13px] leading-relaxed max-w-[85%] pointer-events-auto
-													{i % 2 === 0 ? 'self-start rounded-bl-sm' : 'self-end rounded-br-sm'}"
-											>
-												<!-- eslint-disable-next-line svelte/no-at-html-tags -- escapeHtml prevents XSS -->
-												{@html escapeHtml(panel.dialogue)}
-											</div>
-										</div>
-									{/if}
-
-									<!-- Hover actions -->
-									<div
-										class="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
-									>
-										<button
-											onclick={() => openEditPanel(panel)}
-											title="Edit panel"
-											class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-black/80 transition-colors"
-										>
-											<Pencil size={13} />
-										</button>
-										<button
-											onclick={() => generatePanelImage(panel)}
-											disabled={generatingPanelId !== null || generatingAll}
-											title="Generate image"
-											class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-black/80 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-										>
-											{#if generatingPanelId === panel.id}
-												<LoaderCircle size={13} class="animate-spin" />
-											{:else}
-												🎨
-											{/if}
-										</button>
-										<button
-											onclick={() => deletePanel(panel.id)}
-											title="Delete panel"
-											class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-red-400/80 transition-colors"
-										>
-											<Trash2 size={13} />
-										</button>
 									</div>
 								</div>
+							{/if}
+						{/each}
 
-								<!-- Panel number -->
+						<!-- Standalone / flat panels -->
+						{#each standalonePanels as { panel, i } (panel.id)}
+							{@const ratio = panel.aspectRatio || '3:4'}
+							<div class="w-full flex flex-col items-center">
+								{@render panelTile(
+									panel,
+									i,
+									false,
+									isLandscape(ratio) ? 'max-w-[520px]' : 'max-w-[360px]',
+									undefined,
+									false
+								)}
 								<div class="text-center mt-2">
-									<span class="text-[10px] text-muted-foreground">Panel {i + 1}</span>
+									<span class="text-[10px] text-muted-foreground">
+										Panel {i + 1}{panel.shotType ? ` · ${panel.shotType}` : ''}
+									</span>
 								</div>
 							</div>
 						{/each}

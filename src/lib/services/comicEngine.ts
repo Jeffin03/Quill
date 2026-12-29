@@ -14,14 +14,19 @@ import * as llm from './llm';
 import * as sanitize from './sanitize';
 import { repairJson } from './cardEngine';
 import {
+	antiCropNegative,
 	buildDirectorNotes,
 	buildImageCraftSuffix,
+	buildLayoutNotes,
 	DIRECTION_OPTIONS,
+	getPageLayout,
+	layoutsForCount,
+	PAGE_LAYOUTS,
 	type ComicDirection
 } from './comicCraft';
 
 export type { ComicDirection };
-export { DIRECTION_OPTIONS };
+export { DIRECTION_OPTIONS, PAGE_LAYOUTS, layoutsForCount, getPageLayout, antiCropNegative };
 
 export type ComicContentMode = 'faithful' | 'suggestive' | 'explicit';
 
@@ -42,6 +47,8 @@ export interface PlanComicPanelsOptions {
 	contentMode?: ComicContentMode;
 	/** Comic directing style (manhwa / manga / western). Defaults to manhwa. */
 	directionStyle?: ComicDirection;
+	/** "manhwa-page" composes sub-panels in a page layout; "single" makes standalone panels. */
+	layoutMode?: 'manhwa-page' | 'single';
 	direction?: string;
 	storyTitle?: string;
 	storyTone?: string;
@@ -52,9 +59,17 @@ export interface PlannedPanel {
 	sceneDescription: string;
 	dialogue: string;
 	caption: string;
+	shotType: string;
+	composition: string;
+	mustShow: string[];
 	prompt: string;
 	aspectRatio: string;
 	characterIds: string[];
+}
+
+export interface PlannedScene {
+	layout: string;
+	panels: PlannedPanel[];
 }
 
 const REFUSAL_MESSAGE =
@@ -97,17 +112,30 @@ function buildPlanMessages(
 				.join('\n')
 		: '(no character cards listed — infer from the scene)';
 
-	const system = `You are a published ${directionStyle} artist and comic director adapting a prose scene into a short sequence of comic panels.
+	const allowedLayouts =
+		opts.layoutMode === 'single'
+			? [getPageLayout('single')!]
+			: layoutsForCount(count);
+	const chosenLayout =
+		allowedLayouts.length === 1
+			? allowedLayouts[0]
+			: allowedLayouts.find((l) => l.id === 'hero-and-two') ?? allowedLayouts[0];
+
+	const system = `You are a published ${directionStyle} artist and comic director adapting a prose scene into a sequence of comic sub-panels on a page.
 Return ONLY a valid JSON object in this exact shape:
-{"panels":[{"sceneDescription":"...","caption":"...","dialogue":"...","prompt":"...","aspectRatio":"3:4","characters":["..."]}]}
+{"layout":"${chosenLayout.id}","panels":[{"sceneDescription":"...","shotType":"...","composition":"...","mustShow":["..."],"caption":"...","dialogue":"...","prompt":"...","aspectRatio":"3:4","characters":["..."]}]}
 
 ${buildDirectorNotes(directionStyle, contentMode)}
 
+${buildLayoutNotes(chosenLayout, count)}
+Allowed "layout" values for ${count} panels: ${allowedLayouts.map((l) => `"${l.id}"`).join(', ')}.
+
 Rules:
 - Produce exactly ${count} panel${count === 1 ? '' : 's'} in chronological reading order, staying faithful to the source scene. Do not invent new subplots.
-- Deliberately vary framing and shot type across the sequence (establishing wide, low-angle / over-the-shoulder, medium two-shot, facial close-up, detail insert). Never repeat the same centered medium shot for every panel. Each "prompt" must state the exact shot type, who is foreground/background, left/right placement, eyeline, hand placement, and lighting.
+- "shotType" is a short camera/framing label (e.g. "establishing wide", "medium two-shot", "low-angle hero shot", "over-the-shoulder", "facial close-up", "detail insert"). Vary shot types across panels; use "detail insert" ONLY when a deliberate close detail is genuinely the beat.
+- "composition" states exactly what is inside the frame: who is foreground/background, left/right placement, body angle, eyeline, hand placement, how much of the body is visible, and background elements. "mustShow" is a short array of concrete elements that MUST be visible in the rendered image.
 - Each panel is ONE still image. The app overlays captions and speech bubbles, so never draw text, lettering, borders, or speech bubbles inside the image prompt.
-- Each "prompt" must be a self-contained image-generation prompt: repeat each visible character's exact appearance from the character notes, then pose/action, camera framing, setting, lighting, mood, and any visual detail from the scene.
+- Each "prompt" must obey "shotType", "composition" and "mustShow" exactly, and repeat each visible character's appearance from the character notes, plus pose/action, setting, lighting and mood. Never substitute an isolated eye, hand, or random close-up for the specified framing.
 - "caption" is optional narration only; "dialogue" is optional spoken lines only (e.g. "Name: line"). Use "" when not needed.
 - "aspectRatio" must be one of: ${PANEL_ASPECT_RATIOS.join(', ')}. Default to "3:4" unless a wide shot calls for "16:9" or "3:2".
 - "characters" lists the exact names (or ids) of the listed characters visible in this panel.
@@ -306,20 +334,39 @@ function resolveCharacterIds(
 	return [...matched];
 }
 
-function normalizePlannedPanels(raw: unknown, opts: PlanComicPanelsOptions, count: number): PlannedPanel[] {
-	const parsed = Array.isArray(raw) ? raw : (raw as { panels?: unknown } | null)?.panels;
+function normalizePlannedScene(
+	raw: unknown,
+	opts: PlanComicPanelsOptions,
+	count: number
+): PlannedScene {
+	const root = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+	const parsed = Array.isArray(raw) ? raw : root.panels;
 	if (!Array.isArray(parsed) || parsed.length === 0) {
 		throw new Error('The planning model returned no panels. Try rephrasing the scene.');
 	}
 
+	const allowed = opts.layoutMode === 'single' ? ['single'] : layoutsForCount(count).map((l) => l.id);
+	const requestedLayout = asString(root.layout, '').toLowerCase();
+	const layout = allowed.includes(requestedLayout)
+		? requestedLayout
+		: (allowed[0] ?? 'single');
+
 	const characters = opts.characters ?? [];
-	return parsed.slice(0, count).map((item: unknown) => {
+	const panels = parsed.slice(0, count).map((item: unknown) => {
 		const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
 		const sceneDescription = asString(
 			obj.sceneDescription ?? obj.description ?? obj.scene ?? obj.action
 		);
 		const dialogue = asString(obj.dialogue ?? obj.speech ?? obj.line);
 		const caption = asString(obj.caption ?? obj.narration);
+		const shotType = asString(obj.shotType ?? obj.shot ?? obj.camera);
+		const composition = asString(obj.composition ?? obj.framing ?? obj.blocking);
+		let mustShow: string[] = [];
+		if (Array.isArray(obj.mustShow)) {
+			mustShow = obj.mustShow.map((x) => asString(x)).filter(Boolean);
+		} else if (typeof obj.mustShow === 'string') {
+			mustShow = obj.mustShow.split(/[;,]/).map((x) => x.trim()).filter(Boolean);
+		}
 		const prompt =
 			asString(obj.prompt ?? obj.imagePrompt ?? obj.visualPrompt ?? obj.image_prompt) ||
 			sceneDescription;
@@ -333,18 +380,22 @@ function normalizePlannedPanels(raw: unknown, opts: PlanComicPanelsOptions, coun
 			sceneDescription: sceneDescription || prompt,
 			dialogue,
 			caption,
+			shotType,
+			composition,
+			mustShow,
 			prompt,
 			aspectRatio,
 			characterIds
 		};
 	});
+	return { layout: opts.layoutMode === 'single' ? 'single' : layout, panels };
 }
 
 /**
  * Break a story scene into a short sequence of comic panels using the
  * configured "Prompts & Comic Script" LLM route.
  */
-export async function planComicPanels(opts: PlanComicPanelsOptions): Promise<PlannedPanel[]> {
+export async function planComicPanels(opts: PlanComicPanelsOptions): Promise<PlannedScene> {
 	if (!opts.sceneText?.trim()) throw new Error('Select or paste a scene first.');
 
 	const config = await getConfig();
@@ -363,13 +414,13 @@ export async function planComicPanels(opts: PlanComicPanelsOptions): Promise<Pla
 	const messages = buildPlanMessages(opts, count, includeRefs);
 	const textOnlyMessages = includeRefs ? buildPlanMessages(opts, count, false) : messages;
 	const raw = await requestPlan(entry, config, messages, count, textOnlyMessages);
-	return normalizePlannedPanels(extractJson(raw), opts, count);
+	return normalizePlannedScene(extractJson(raw), opts, count);
 }
 
 /**
- * Compose the final prompt sent to ComfyUI/NIM for one panel.
- * Keeps character appearance, comic art style, and panel-direction craft
- * consistent across every panel.
+ * Compose the final prompt sent to ComfyUI/NIM for one sub-panel.
+ * Deterministic framing anchors (shotType / composition / mustShow) keep the
+ * image model from wandering off into an isolated eye or random crop.
  */
 export function buildPanelImagePrompt(opts: {
 	scenePrompt: string;
@@ -377,14 +428,23 @@ export function buildPanelImagePrompt(opts: {
 	characters?: ComicCharacterRef[];
 	directionStyle?: ComicDirection;
 	contentMode?: ComicContentMode;
+	shotType?: string;
+	composition?: string;
+	mustShow?: string[];
 }): string {
 	const parts: string[] = [];
 	if (opts.artStyle?.trim()) parts.push(`Style: ${opts.artStyle.trim()}`);
 	for (const c of opts.characters ?? []) {
 		if (c.stylePrompt?.trim()) parts.push(`Character ${c.name}: ${c.stylePrompt.trim()}`);
 	}
+	if (opts.shotType?.trim()) parts.push(`Shot: ${opts.shotType.trim()}`);
+	if (opts.composition?.trim()) parts.push(`Composition: ${opts.composition.trim()}`);
+	if (opts.mustShow?.length) parts.push(`Must clearly show: ${opts.mustShow.join('; ')}`);
 	const scene = opts.scenePrompt.trim();
-	if (scene) parts.push(`Panel: ${scene}`);
+	if (scene) parts.push(`Action: ${scene}`);
+	parts.push(
+		'Frame the entire described composition; do not crop to an isolated eye, hand, or random single detail unless this is explicitly a detail insert.'
+	);
 	parts.push(
 		buildImageCraftSuffix(opts.directionStyle ?? 'manhwa', opts.contentMode ?? 'faithful')
 	);
