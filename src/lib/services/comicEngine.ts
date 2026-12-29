@@ -13,6 +13,15 @@ import { getConfig } from './db';
 import * as llm from './llm';
 import * as sanitize from './sanitize';
 import { repairJson } from './cardEngine';
+import {
+	buildDirectorNotes,
+	buildImageCraftSuffix,
+	DIRECTION_OPTIONS,
+	type ComicDirection
+} from './comicCraft';
+
+export type { ComicDirection };
+export { DIRECTION_OPTIONS };
 
 export type ComicContentMode = 'faithful' | 'suggestive' | 'explicit';
 
@@ -31,6 +40,8 @@ export interface PlanComicPanelsOptions {
 	panelCount?: number;
 	artStyle?: string;
 	contentMode?: ComicContentMode;
+	/** Comic directing style (manhwa / manga / western). Defaults to manhwa. */
+	directionStyle?: ComicDirection;
 	direction?: string;
 	storyTitle?: string;
 	storyTone?: string;
@@ -63,12 +74,22 @@ function clampCount(value: number | undefined): number {
 	return Math.max(1, Math.min(8, Math.round(value)));
 }
 
-function buildPlanMessages(opts: PlanComicPanelsOptions, count: number) {
+function buildPlanMessages(
+	opts: PlanComicPanelsOptions,
+	count: number,
+	includeRefs: boolean
+): llm.ChatMessage[] {
 	const characters = opts.characters ?? [];
+	const directionStyle = opts.directionStyle ?? 'manhwa';
+	const contentMode = opts.contentMode ?? 'faithful';
 	const characterBlock = characters.length
 		? characters
 				.map((c) => {
-					const details = [c.description ? `Description: ${c.description}` : '', c.stylePrompt ? `Visual: ${c.stylePrompt}` : '']
+					const details = [
+						c.description ? `Description: ${c.description}` : '',
+						c.stylePrompt ? `Visual: ${c.stylePrompt}` : '',
+						includeRefs && c.referenceImage?.startsWith('data:image/') ? 'Reference image attached.' : ''
+					]
 						.filter(Boolean)
 						.join(' | ');
 					return `- ${c.name} (id: ${c.id})${details ? `: ${details}` : ''}`;
@@ -76,24 +97,27 @@ function buildPlanMessages(opts: PlanComicPanelsOptions, count: number) {
 				.join('\n')
 		: '(no character cards listed — infer from the scene)';
 
-	const system = `You are a comic writer and visual director adapting a prose scene into a short sequence of comic panels.
+	const system = `You are a published ${directionStyle} artist and comic director adapting a prose scene into a short sequence of comic panels.
 Return ONLY a valid JSON object in this exact shape:
 {"panels":[{"sceneDescription":"...","caption":"...","dialogue":"...","prompt":"...","aspectRatio":"3:4","characters":["..."]}]}
 
+${buildDirectorNotes(directionStyle, contentMode)}
+
 Rules:
 - Produce exactly ${count} panel${count === 1 ? '' : 's'} in chronological reading order, staying faithful to the source scene. Do not invent new subplots.
-- Each panel is ONE still image. The app overlays captions and speech bubbles, so never draw text, lettering, or speech bubbles inside the image prompt.
-- Each "prompt" must be a self-contained image-generation prompt: characters and their appearance, pose/action, camera framing (close-up, medium shot, wide shot), setting, lighting, mood, and any visual detail from the scene.
+- Deliberately vary framing and shot type across the sequence (establishing wide, low-angle / over-the-shoulder, medium two-shot, facial close-up, detail insert). Never repeat the same centered medium shot for every panel. Each "prompt" must state the exact shot type, who is foreground/background, left/right placement, eyeline, hand placement, and lighting.
+- Each panel is ONE still image. The app overlays captions and speech bubbles, so never draw text, lettering, borders, or speech bubbles inside the image prompt.
+- Each "prompt" must be a self-contained image-generation prompt: repeat each visible character's exact appearance from the character notes, then pose/action, camera framing, setting, lighting, mood, and any visual detail from the scene.
 - "caption" is optional narration only; "dialogue" is optional spoken lines only (e.g. "Name: line"). Use "" when not needed.
 - "aspectRatio" must be one of: ${PANEL_ASPECT_RATIOS.join(', ')}. Default to "3:4" unless a wide shot calls for "16:9" or "3:2".
 - "characters" lists the exact names (or ids) of the listed characters visible in this panel.
-- Content direction: ${CONTENT_GUIDANCE[opts.contentMode ?? 'faithful']}
+- Content direction: ${CONTENT_GUIDANCE[contentMode]}
 - Do not include commentary, apologies, or markdown fences — JSON only.`;
 
-	const user = [
+	const userText = [
 		opts.storyTitle ? `Story: ${opts.storyTitle}` : '',
 		opts.storyTone ? `Tone: ${opts.storyTone}` : '',
-		`Art style: ${opts.artStyle?.trim() || 'illustrated comic / manhwa'}`,
+		`Art style: ${opts.artStyle?.trim() || (directionStyle === 'manhwa' ? 'Korean manhwa / webtoon' : directionStyle)}`,
 		`Characters:\n${characterBlock}`,
 		opts.direction?.trim() ? `Director's notes: ${opts.direction.trim()}` : '',
 		`Scene to adapt:\n<<<SCENE\n${opts.sceneText.trim()}\nSCENE>>>`
@@ -101,17 +125,32 @@ Rules:
 		.filter(Boolean)
 		.join('\n\n');
 
+	const refImages = includeRefs
+		? characters
+				.map((c) => c.referenceImage)
+				.filter((r): r is string => !!r?.startsWith('data:image/'))
+		: [];
+
 	return [
 		{ role: 'system', content: system },
-		{ role: 'user', content: user }
+		{
+			role: 'user',
+			content: refImages.length
+				? [
+						{ type: 'text', text: userText },
+						...refImages.map((url) => ({ type: 'image_url', image_url: { url } }))
+					]
+				: userText
+		}
 	];
 }
 
 async function requestPlan(
 	entry: Parameters<typeof llm.chatWithEntry>[0],
 	config: AppConfig,
-	messages: { role: string; content: string }[],
-	count: number
+	messages: llm.ChatMessage[],
+	count: number,
+	textOnlyMessages: llm.ChatMessage[]
 ): Promise<string> {
 	const localFallback = (config.apiEntries ?? []).find(
 		(e) =>
@@ -132,33 +171,43 @@ async function requestPlan(
 	const shouldSanitize =
 		sanitize.isGatedProvider(entry.provider) && config.sanitizeEnabled !== false;
 
-	const attempt = async (opts: llm.ChatOptions): Promise<string> => {
+	const attempt = async (msgs: llm.ChatMessage[], opts: llm.ChatOptions): Promise<string> => {
 		if (shouldSanitize) {
 			sanitize.reset();
-			let text = await llm.chatWithEntry(entry, sanitize.sanitizeMessages(messages), opts);
+			let text = await llm.chatWithEntry(
+				entry,
+				sanitize.sanitizeMessages(msgs as { role: string; content: string }[]),
+				opts
+			);
 			if (sanitize.isGuardrailRefusal(text)) {
 				if (!localFallback) throw new Error(REFUSAL_MESSAGE);
-				text = await llm.chatWithEntry(localFallback, messages, opts);
+				text = await llm.chatWithEntry(localFallback, msgs, opts);
 			}
 			return sanitize.restoreText(sanitize.stripReasoningLeak(text));
 		}
-		let text = sanitize.stripReasoningLeak(await llm.chatWithEntry(entry, messages, opts));
+		let text = sanitize.stripReasoningLeak(await llm.chatWithEntry(entry, msgs, opts));
 		if (sanitize.isGuardrailRefusal(text)) {
 			if (!localFallback) throw new Error(REFUSAL_MESSAGE);
-			text = await llm.chatWithEntry(localFallback, messages, opts);
+			text = await llm.chatWithEntry(localFallback, msgs, opts);
 		}
 		return text;
 	};
 
 	let content: string;
 	try {
-		content = await attempt(options);
+		content = await attempt(messages, options);
 	} catch (err) {
 		const msg = (err as Error).message || '';
-		// If a reasoning model still consumed the whole budget, retry once with
-		// reasoning disabled and a larger output allowance.
-		if (entry.provider === 'openrouter' && /reasoning|token limit|output budget/i.test(msg)) {
-			content = await attempt({
+		// Vision model rejected the reference images — retry text-only.
+		if (messages !== textOnlyMessages && /400|403|404|image|vision|unsupported|multimodal/i.test(msg)) {
+			content = await attempt(textOnlyMessages, options);
+		} else if (
+			entry.provider === 'openrouter' &&
+			/reasoning|token limit|output budget/i.test(msg)
+		) {
+			// If a reasoning model still consumed the whole budget, retry once with
+			// reasoning disabled and a larger output allowance.
+			content = await attempt(textOnlyMessages, {
 				...options,
 				maxTokens: Math.min(8192, (options.maxTokens || 3000) * 2),
 				reasoning: { effort: 'none' }
@@ -305,19 +354,29 @@ export async function planComicPanels(opts: PlanComicPanelsOptions): Promise<Pla
 	}
 
 	const count = clampCount(opts.panelCount);
-	const messages = buildPlanMessages(opts, count);
-	const raw = await requestPlan(entry, config, messages, count);
+	const shouldSanitize =
+		sanitize.isGatedProvider(entry.provider) && config.sanitizeEnabled !== false;
+	// Reference images are only attached on the unsanitized path; sanitize works on text.
+	const includeRefs =
+		!shouldSanitize &&
+		(opts.characters ?? []).some((c) => c.referenceImage?.startsWith('data:image/'));
+	const messages = buildPlanMessages(opts, count, includeRefs);
+	const textOnlyMessages = includeRefs ? buildPlanMessages(opts, count, false) : messages;
+	const raw = await requestPlan(entry, config, messages, count, textOnlyMessages);
 	return normalizePlannedPanels(extractJson(raw), opts, count);
 }
 
 /**
  * Compose the final prompt sent to ComfyUI/NIM for one panel.
- * Keeps character appearance and comic art style consistent across panels.
+ * Keeps character appearance, comic art style, and panel-direction craft
+ * consistent across every panel.
  */
 export function buildPanelImagePrompt(opts: {
 	scenePrompt: string;
 	artStyle?: string;
 	characters?: ComicCharacterRef[];
+	directionStyle?: ComicDirection;
+	contentMode?: ComicContentMode;
 }): string {
 	const parts: string[] = [];
 	if (opts.artStyle?.trim()) parts.push(`Style: ${opts.artStyle.trim()}`);
@@ -326,6 +385,8 @@ export function buildPanelImagePrompt(opts: {
 	}
 	const scene = opts.scenePrompt.trim();
 	if (scene) parts.push(`Panel: ${scene}`);
-	parts.push('Single comic panel illustration, clean composition, no speech bubbles, no text, no lettering.');
+	parts.push(
+		buildImageCraftSuffix(opts.directionStyle ?? 'manhwa', opts.contentMode ?? 'faithful')
+	);
 	return parts.join('\n');
 }

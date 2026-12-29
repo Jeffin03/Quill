@@ -196,12 +196,14 @@ export async function createComic(data: {
 	storyId: string;
 	title?: string;
 	artStyle?: string;
+	directionStyle?: string;
 }): Promise<Comic> {
 	const comic: Comic = {
 		id: uuid(),
 		storyId: data.storyId,
 		title: data.title || 'Untitled Comic',
 		artStyle: data.artStyle || '',
+		directionStyle: data.directionStyle || 'manhwa',
 		panels: [],
 		createdAt: new Date().toISOString(),
 		updatedAt: new Date().toISOString()

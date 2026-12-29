@@ -557,23 +557,46 @@ export async function generateCharacterStylePrompt(opts: StylePromptOptions): Pr
 		throw new Error('No text-capable API configured. Add one in Settings → API Manager.');
 	}
 
-	let systemContent = 'You are an expert at writing image generation prompts for character design.';
-	let userContent = `Write a concise visual character design prompt for an AI image generator based on this description. Format: physical appearance, clothing style, expression, lighting. Keep it under 200 words.\n\nName: ${opts.name || 'A character'}\nDescription: ${opts.description || ''}`;
+	const hasRef = !!opts.referenceImage?.startsWith('data:image/');
+	const systemContent = hasRef
+		? 'You are an expert at writing image generation prompts for character design. Analyze the attached reference image carefully and translate the character’s exact appearance into a reusable text prompt.'
+		: 'You are an expert at writing image generation prompts for character design.';
+	const userText = `Write a concise visual character design prompt for an AI image generator based on ${
+		hasRef ? 'this description and the attached reference image' : 'this description'
+	}. Include exact hair, eyes, facial features, body build, clothing and accessories so the character stays consistent across comic panels. Keep it under 200 words.\n\nName: ${opts.name || 'A character'}\nDescription: ${opts.description || (hasRef ? 'A character based on the reference image' : '')}`;
 
-	if (opts.referenceImage) {
-		systemContent =
-			'You are an expert at writing image generation prompts for character design. You can analyze reference images to create accurate visual prompts.';
-		userContent = `Write a concise visual character design prompt for an AI image generator based on this description and reference image. Include relevant visual details from both. Keep it under 200 words.\n\nName: ${opts.name || 'A character'}\nDescription: ${opts.description || 'A character based on the reference image'}`;
+	const messages: llm.ChatMessage[] = [
+		{ role: 'system', content: systemContent },
+		{
+			role: 'user',
+			content: hasRef
+				? [
+						{ type: 'text', text: userText },
+						{ type: 'image_url', image_url: { url: opts.referenceImage } }
+					]
+				: userText
+		}
+	];
+	const options: llm.ChatOptions = { maxTokens: 300, temperature: 0.7 };
+
+	let content: string;
+	try {
+		content = await llm.chatWithEntry(entry, messages, options);
+	} catch (err) {
+		// Vision-capable model required, or the image was rejected — fall back to text.
+		if (hasRef && /400|403|404|image|vision|unsupported|multimodal/i.test((err as Error).message)) {
+			content = await llm.chatWithEntry(
+				entry,
+				[
+					{ role: 'system', content: 'You are an expert at writing image generation prompts for character design.' },
+					{ role: 'user', content: userText.replace(' based on this description and the attached reference image', ' based on this description') }
+				],
+				options
+			);
+		} else {
+			throw err;
+		}
 	}
-
-	const content = await llm.chatWithEntry(
-		entry,
-		[
-			{ role: 'system', content: systemContent },
-			{ role: 'user', content: userContent }
-		],
-		{ maxTokens: 300, temperature: 0.7 }
-	);
 
 	return content.replace(/^["']|["']$/g, '').trim();
 }

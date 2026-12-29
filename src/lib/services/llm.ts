@@ -465,6 +465,13 @@ export function streamChatWithEntry(
 
 // ── Non-Streaming ────────────────────────
 
+/** Chat message content; arrays enable vision inputs (OpenAI / OpenRouter format). */
+export type ChatMessageContent = string | Array<Record<string, unknown>>;
+export interface ChatMessage {
+	role: string;
+	content: ChatMessageContent;
+}
+
 export interface ChatOptions {
 	model?: string;
 	maxTokens?: number;
@@ -483,7 +490,7 @@ export interface ChatOptions {
  */
 async function _chat(
 	entry: APIEntry,
-	messages: { role: string; content: string }[],
+	messages: ChatMessage[],
 	options: ChatOptions = {}
 ): Promise<string> {
 	const entryConfig = getEntryConfig(entry);
@@ -558,7 +565,7 @@ async function _chat(
  * Non-streaming chat completion (for card generation, etc.).
  */
 export async function chat(
-	messages: { role: string; content: string }[],
+	messages: ChatMessage[],
 	options: ChatOptions = {}
 ): Promise<string> {
 	const config = await getConfig();
@@ -572,7 +579,7 @@ export async function chat(
  */
 export async function chatWithEntry(
 	entry: APIEntry,
-	messages: { role: string; content: string }[],
+	messages: ChatMessage[],
 	options: ChatOptions = {}
 ): Promise<string> {
 	return _chat(entry, messages, options);

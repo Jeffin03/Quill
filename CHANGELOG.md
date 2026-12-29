@@ -8,6 +8,8 @@ Based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Comic direction craft — per-comic *Manhwa / Webtoon*, *Manga*, or *Western comic* director layer covering shot variety, blocking/eyelines/hand placement, character-consistency anchors, movement continuity, line/tone craft, and adult manhwa framing; applied to both panel planning and the final ComfyUI image prompt
+- Character card reference images are now sent to vision-capable scene-planning models (with text-only fallback) and actually analyzed when generating character style prompts, instead of only being displayed
 - Scene → comic panel planning — choose a passage from the active branch (or click **Comic** on any passage / paste a custom scene), pick 1–6 panels, content mode (faithful / suggestive / explicit), art style and director's notes; an LLM breaks it into ordered panels with captions, dialogue, visual prompts, aspect ratios, and matched character cards
 - "Plan & illustrate" and sequential "Illustrate all" generation with progress and a Stop button; panels store captions and per-panel aspect ratios, and share character style prompts from context cards
 - `comfy-proxy.mjs` (`npm run comfy-proxy`) — local CORS bridge on port 8189 so the browser-installed PWA can talk to ComfyUI on 8188 despite ComfyUI's Host/Origin restrictions; Quill automatically falls back to it when a direct 8188 request is blocked. Supports optional `COMFY_BRIDGE_TOKEN` auth and full HTTPS tunnel URLs (Tailscale / Cloudflare Tunnel) for phone access.

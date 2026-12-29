@@ -79,6 +79,7 @@
 	let sceneText = $state('');
 	let sceneCount = $state(3);
 	let sceneContentMode = $state<comicEngine.ComicContentMode>('faithful');
+	let sceneDirectionStyle = $state<comicEngine.ComicDirection>('manhwa');
 	let sceneDirection = $state('');
 	let sceneArtStyle = $state('');
 	let sceneReplace = $state(false);
@@ -239,7 +240,9 @@
 		sceneMessageId = matched?.id ?? (preset ? '' : (latest?.id ?? ''));
 		sceneText = preset ?? matched?.content ?? latest?.content ?? '';
 		sceneCount = 3;
-		sceneContentMode = 'faithful';
+		sceneContentMode = (comic?.contentMode as comicEngine.ComicContentMode) || 'faithful';
+		sceneDirectionStyle =
+			(comic?.directionStyle as comicEngine.ComicDirection) || 'manhwa';
 		sceneDirection = '';
 		sceneArtStyle = comic?.artStyle || defaultArtStyle;
 		sceneReplace = false;
@@ -265,8 +268,19 @@
 		sceneError = '';
 		try {
 			const style = sceneArtStyle.trim();
-			if (style !== (comic.artStyle || '')) {
-				await api.updateComic(comic.id, { artStyle: style });
+			if (
+				style !== (comic.artStyle || '') ||
+				sceneDirectionStyle !== (comic.directionStyle || 'manhwa') ||
+				sceneContentMode !== (comic.contentMode || 'faithful')
+			) {
+				await api.updateComic(comic.id, {
+					artStyle: style,
+					directionStyle: sceneDirectionStyle,
+					contentMode: sceneContentMode
+				});
+				comic.artStyle = style;
+				comic.directionStyle = sceneDirectionStyle;
+				comic.contentMode = sceneContentMode;
 			}
 
 			const planned = await comicEngine.planComicPanels({
@@ -274,6 +288,7 @@
 				panelCount: sceneCount,
 				artStyle: style || defaultArtStyle,
 				contentMode: sceneContentMode,
+				directionStyle: sceneDirectionStyle,
 				direction: sceneDirection.trim() || undefined,
 				storyTitle: story.title,
 				storyTone: story.settings?.tone,
@@ -320,7 +335,9 @@
 		const prompt = comicEngine.buildPanelImagePrompt({
 			scenePrompt: panel.prompt || panel.sceneDescription,
 			artStyle: comic.artStyle || defaultArtStyle,
-			characters: panelChars
+			characters: panelChars,
+			directionStyle: (comic.directionStyle as comicEngine.ComicDirection) || 'manhwa',
+			contentMode: (comic.contentMode as comicEngine.ComicContentMode) || 'faithful'
 		});
 
 		const imageBase64 = await imageGen.generateImage({
@@ -527,7 +544,7 @@
 					></textarea>
 				</div>
 
-				<div class="grid grid-cols-2 gap-3">
+				<div class="grid grid-cols-3 gap-2">
 					<div>
 						<label for="scene-count" class="text-xs text-muted-foreground block mb-1.5"
 							>Panels</label
@@ -535,7 +552,7 @@
 						<select
 							id="scene-count"
 							bind:value={sceneCount}
-							class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+							class="w-full bg-input-background border border-border text-foreground rounded-lg px-2.5 py-2 text-sm outline-none focus:border-primary/40"
 						>
 							{#each [1, 2, 3, 4, 5, 6] as n (n)}
 								<option value={n}>{n} panel{n === 1 ? '' : 's'}</option>
@@ -549,14 +566,35 @@
 						<select
 							id="scene-mode"
 							bind:value={sceneContentMode}
-							class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+							class="w-full bg-input-background border border-border text-foreground rounded-lg px-2.5 py-2 text-sm outline-none focus:border-primary/40"
 						>
-							<option value="faithful">Faithful to scene</option>
+							<option value="faithful">Faithful</option>
 							<option value="suggestive">Suggestive</option>
-							<option value="explicit">Explicit (uncensored)</option>
+							<option value="explicit">Explicit</option>
+						</select>
+					</div>
+					<div>
+						<label for="scene-direction" class="text-xs text-muted-foreground block mb-1.5"
+							>Direction</label
+						>
+						<select
+							id="scene-direction"
+							bind:value={sceneDirectionStyle}
+							class="w-full bg-input-background border border-border text-foreground rounded-lg px-2.5 py-2 text-sm outline-none focus:border-primary/40"
+						>
+							{#each comicEngine.DIRECTION_OPTIONS as d (d.id)}
+								<option value={d.id}>{d.label}</option>
+							{/each}
 						</select>
 					</div>
 				</div>
+				<p class="text-[10px] text-muted-foreground/70 leading-relaxed -mt-2">
+					{comicEngine.DIRECTION_OPTIONS.find((d) => d.id === sceneDirectionStyle)?.hint} — varies
+					shot types, blocking, eyelines, character consistency and movement across panels.
+					{#if characters.some((c) => c.referenceImage)}
+						Character reference images are attached when your planning model supports vision.
+					{/if}
+				</p>
 
 				{#if sceneContentMode === 'explicit'}
 					<p class="text-[11px] text-amber-300/80 leading-relaxed -mt-2">

@@ -321,6 +321,10 @@ export interface Comic {
 	storyId: string;
 	title: string;
 	artStyle: string;
+	/** Comic directing style: manhwa / manga / western. */
+	directionStyle?: string;
+	/** Last used content mode: faithful / suggestive / explicit. */
+	contentMode?: string;
 	panels: ComicPanel[];
 	createdAt: string;
 	updatedAt: string;
