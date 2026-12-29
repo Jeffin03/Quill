@@ -1,0 +1,305 @@
+/* ══════════════════════════════════════════
+   Quill — Comic Panel Planning
+   Turns a chosen story scene into a short,
+   ordered set of comic panels with dialogue,
+   captions and visual prompts. Explicit source
+   material is preserved without euphemisms;
+   image prompts go straight to the configured
+   image backend (ComfyUI / NIM) untouched.
+   ══════════════════════════════════════════ */
+
+import type { AppConfig } from './db';
+import { getConfig } from './db';
+import * as llm from './llm';
+import * as sanitize from './sanitize';
+import { repairJson } from './cardEngine';
+
+export type ComicContentMode = 'faithful' | 'suggestive' | 'explicit';
+
+export const PANEL_ASPECT_RATIOS = ['3:4', '2:3', '1:1', '4:3', '3:2', '16:9'] as const;
+
+export interface ComicCharacterRef {
+	id: string;
+	name: string;
+	stylePrompt?: string;
+	referenceImage?: string;
+	description?: string;
+}
+
+export interface PlanComicPanelsOptions {
+	sceneText: string;
+	panelCount?: number;
+	artStyle?: string;
+	contentMode?: ComicContentMode;
+	direction?: string;
+	storyTitle?: string;
+	storyTone?: string;
+	characters?: ComicCharacterRef[];
+}
+
+export interface PlannedPanel {
+	sceneDescription: string;
+	dialogue: string;
+	caption: string;
+	prompt: string;
+	aspectRatio: string;
+	characterIds: string[];
+}
+
+const REFUSAL_MESSAGE =
+	'The comic planning model refused this scene. Route "Prompts & Comic Script" in Settings → API Manager to a local uncensored model (LM Studio / Ollama), or enable "Sanitize request". You can also add panels manually and generate their images directly with ComfyUI.';
+
+const CONTENT_GUIDANCE: Record<ComicContentMode, string> = {
+	faithful:
+		'Adapt the source scene faithfully. If the scene contains adult, sensual or explicit material, preserve it directly in the panel descriptions and image prompts — no fading to black, euphemisms, or softening.',
+	suggestive:
+		'Frame the scene with sensual, teasing tension. Keep nudity and sexual content suggestive rather than graphic.',
+	explicit:
+		'This is an uncensored adult comic adaptation. Describe nudity, bodies, sexual activity, and sexual detail directly and vividly in the panel descriptions and image prompts whenever the scene calls for it. Never censor, blur, euphemize, or fade to black.'
+};
+
+function clampCount(value: number | undefined): number {
+	if (!value || !Number.isFinite(value)) return 3;
+	return Math.max(1, Math.min(8, Math.round(value)));
+}
+
+function buildPlanMessages(opts: PlanComicPanelsOptions, count: number) {
+	const characters = opts.characters ?? [];
+	const characterBlock = characters.length
+		? characters
+				.map((c) => {
+					const details = [c.description ? `Description: ${c.description}` : '', c.stylePrompt ? `Visual: ${c.stylePrompt}` : '']
+						.filter(Boolean)
+						.join(' | ');
+					return `- ${c.name} (id: ${c.id})${details ? `: ${details}` : ''}`;
+				})
+				.join('\n')
+		: '(no character cards listed — infer from the scene)';
+
+	const system = `You are a comic writer and visual director adapting a prose scene into a short sequence of comic panels.
+Return ONLY a valid JSON object in this exact shape:
+{"panels":[{"sceneDescription":"...","caption":"...","dialogue":"...","prompt":"...","aspectRatio":"3:4","characters":["..."]}]}
+
+Rules:
+- Produce exactly ${count} panel${count === 1 ? '' : 's'} in chronological reading order, staying faithful to the source scene. Do not invent new subplots.
+- Each panel is ONE still image. The app overlays captions and speech bubbles, so never draw text, lettering, or speech bubbles inside the image prompt.
+- Each "prompt" must be a self-contained image-generation prompt: characters and their appearance, pose/action, camera framing (close-up, medium shot, wide shot), setting, lighting, mood, and any visual detail from the scene.
+- "caption" is optional narration only; "dialogue" is optional spoken lines only (e.g. "Name: line"). Use "" when not needed.
+- "aspectRatio" must be one of: ${PANEL_ASPECT_RATIOS.join(', ')}. Default to "3:4" unless a wide shot calls for "16:9" or "3:2".
+- "characters" lists the exact names (or ids) of the listed characters visible in this panel.
+- Content direction: ${CONTENT_GUIDANCE[opts.contentMode ?? 'faithful']}
+- Do not include commentary, apologies, or markdown fences — JSON only.`;
+
+	const user = [
+		opts.storyTitle ? `Story: ${opts.storyTitle}` : '',
+		opts.storyTone ? `Tone: ${opts.storyTone}` : '',
+		`Art style: ${opts.artStyle?.trim() || 'illustrated comic / manhwa'}`,
+		`Characters:\n${characterBlock}`,
+		opts.direction?.trim() ? `Director's notes: ${opts.direction.trim()}` : '',
+		`Scene to adapt:\n<<<SCENE\n${opts.sceneText.trim()}\nSCENE>>>`
+	]
+		.filter(Boolean)
+		.join('\n\n');
+
+	return [
+		{ role: 'system', content: system },
+		{ role: 'user', content: user }
+	];
+}
+
+async function requestPlan(
+	entry: Parameters<typeof llm.chatWithEntry>[0],
+	config: AppConfig,
+	messages: { role: string; content: string }[],
+	count: number
+): Promise<string> {
+	const localFallback = (config.apiEntries ?? []).find(
+		(e) =>
+			e.id !== entry.id &&
+			e.capabilities?.text &&
+			(e.provider === 'lmstudio' || e.provider === 'ollama')
+	);
+
+	const options: llm.ChatOptions = {
+		maxTokens: Math.min(4096, 900 + count * 500),
+		temperature: 0.7,
+		...(entry.provider === 'openrouter' ? { reasoning: { effort: 'low' as const } } : {})
+	};
+
+	const shouldSanitize =
+		sanitize.isGatedProvider(entry.provider) && config.sanitizeEnabled !== false;
+
+	let content: string;
+	if (shouldSanitize) {
+		sanitize.reset();
+		content = await llm.chatWithEntry(entry, sanitize.sanitizeMessages(messages), options);
+		if (sanitize.isGuardrailRefusal(content)) {
+			if (!localFallback) throw new Error(REFUSAL_MESSAGE);
+			content = await llm.chatWithEntry(localFallback, messages, options);
+		}
+		content = sanitize.restoreText(sanitize.stripReasoningLeak(content));
+	} else {
+		content = await llm.chatWithEntry(entry, messages, options);
+		content = sanitize.stripReasoningLeak(content);
+		if (sanitize.isGuardrailRefusal(content)) {
+			if (!localFallback) throw new Error(REFUSAL_MESSAGE);
+			content = await llm.chatWithEntry(localFallback, messages, options);
+		}
+	}
+
+	if (sanitize.isGuardrailRefusal(content)) throw new Error(REFUSAL_MESSAGE);
+	return content;
+}
+
+function sliceBetween(text: string, open: string, close: string): string {
+	const start = text.indexOf(open);
+	const end = text.lastIndexOf(close);
+	if (start === -1 || end === -1 || end <= start) return '';
+	return text.slice(start, end + 1);
+}
+
+function extractJson(raw: string): unknown {
+	const cleaned = raw
+		.replace(/```(?:json)?\s*/gi, '')
+		.replace(/```/g, '')
+		.trim();
+
+	const candidates = [
+		cleaned,
+		sliceBetween(cleaned, '{', '}'),
+		sliceBetween(cleaned, '[', ']')
+	].filter(Boolean);
+
+	for (const candidate of candidates) {
+		for (const attempt of [candidate, repairJson(candidate)]) {
+			try {
+				return JSON.parse(attempt);
+			} catch {
+				// Try the next candidate.
+			}
+		}
+	}
+
+	throw new Error('The planning model did not return valid JSON. Try again with a different model.');
+}
+
+function asString(value: unknown, fallback = ''): string {
+	if (typeof value === 'string') return value.trim();
+	if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+	return fallback;
+}
+
+function normalizeRatio(value: unknown): string {
+	const ratio = asString(value, '3:4').replace(/\s+/g, '').replace('/', ':');
+	return (PANEL_ASPECT_RATIOS as readonly string[]).includes(ratio) ? ratio : '3:4';
+}
+
+function resolveCharacterIds(
+	raw: unknown,
+	characters: ComicCharacterRef[],
+	fallbackText: string
+): string[] {
+	const tokens: string[] = [];
+	if (Array.isArray(raw)) {
+		tokens.push(...raw.map((v) => asString(v)));
+	} else if (typeof raw === 'string') {
+		tokens.push(...raw.split(/[,;/]/));
+	}
+
+	const matched = new Set<string>();
+	for (const token of tokens) {
+		const clean = token.trim().toLowerCase();
+		if (!clean) continue;
+		const found = characters.find(
+			(c) =>
+				c.id.toLowerCase() === clean ||
+				c.name.toLowerCase() === clean ||
+				c.name.toLowerCase().replace(/\s+/g, '') === clean
+		);
+		if (found) matched.add(found.id);
+	}
+
+	if (matched.size === 0) {
+		const lower = fallbackText.toLowerCase();
+		for (const c of characters) {
+			const name = c.name.trim().toLowerCase();
+			if (!name) continue;
+			const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) matched.add(c.id);
+		}
+	}
+	return [...matched];
+}
+
+function normalizePlannedPanels(raw: unknown, opts: PlanComicPanelsOptions, count: number): PlannedPanel[] {
+	const parsed = Array.isArray(raw) ? raw : (raw as { panels?: unknown } | null)?.panels;
+	if (!Array.isArray(parsed) || parsed.length === 0) {
+		throw new Error('The planning model returned no panels. Try rephrasing the scene.');
+	}
+
+	const characters = opts.characters ?? [];
+	return parsed.slice(0, count).map((item: unknown) => {
+		const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+		const sceneDescription = asString(
+			obj.sceneDescription ?? obj.description ?? obj.scene ?? obj.action
+		);
+		const dialogue = asString(obj.dialogue ?? obj.speech ?? obj.line);
+		const caption = asString(obj.caption ?? obj.narration);
+		const prompt =
+			asString(obj.prompt ?? obj.imagePrompt ?? obj.visualPrompt ?? obj.image_prompt) ||
+			sceneDescription;
+		const aspectRatio = normalizeRatio(obj.aspectRatio ?? obj.ratio);
+		const characterIds = resolveCharacterIds(
+			obj.characters ?? obj.characterIds ?? obj.character_names,
+			characters,
+			`${sceneDescription} ${dialogue} ${caption} ${prompt}`
+		);
+		return {
+			sceneDescription: sceneDescription || prompt,
+			dialogue,
+			caption,
+			prompt,
+			aspectRatio,
+			characterIds
+		};
+	});
+}
+
+/**
+ * Break a story scene into a short sequence of comic panels using the
+ * configured "Prompts & Comic Script" LLM route.
+ */
+export async function planComicPanels(opts: PlanComicPanelsOptions): Promise<PlannedPanel[]> {
+	if (!opts.sceneText?.trim()) throw new Error('Select or paste a scene first.');
+
+	const config = await getConfig();
+	const entry = llm.getPromptEntry(config) || llm.getTextEntry(config);
+	if (!entry) {
+		throw new Error('No text-capable API configured. Add one in Settings → API Manager.');
+	}
+
+	const count = clampCount(opts.panelCount);
+	const messages = buildPlanMessages(opts, count);
+	const raw = await requestPlan(entry, config, messages, count);
+	return normalizePlannedPanels(extractJson(raw), opts, count);
+}
+
+/**
+ * Compose the final prompt sent to ComfyUI/NIM for one panel.
+ * Keeps character appearance and comic art style consistent across panels.
+ */
+export function buildPanelImagePrompt(opts: {
+	scenePrompt: string;
+	artStyle?: string;
+	characters?: ComicCharacterRef[];
+}): string {
+	const parts: string[] = [];
+	if (opts.artStyle?.trim()) parts.push(`Style: ${opts.artStyle.trim()}`);
+	for (const c of opts.characters ?? []) {
+		if (c.stylePrompt?.trim()) parts.push(`Character ${c.name}: ${c.stylePrompt.trim()}`);
+	}
+	const scene = opts.scenePrompt.trim();
+	if (scene) parts.push(`Panel: ${scene}`);
+	parts.push('Single comic panel illustration, clean composition, no speech bubbles, no text, no lettering.');
+	return parts.join('\n');
+}

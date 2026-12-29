@@ -2,7 +2,16 @@
 	import type { Message } from '$lib/types';
 	import { proseToHtml } from '$lib/utils';
 	import { tick } from 'svelte';
-	import { Feather, Pencil, Trash2, GitFork, ImagePlus, LoaderCircle, X } from '@lucide/svelte';
+	import {
+		Feather,
+		Pencil,
+		Trash2,
+		GitFork,
+		ImagePlus,
+		Clapperboard,
+		LoaderCircle,
+		X
+	} from '@lucide/svelte';
 
 	let {
 		messages,
@@ -13,6 +22,7 @@
 		onbranch,
 		onvisualize,
 		onremovevisualization,
+		oncomic,
 		visualizingId
 	}: {
 		messages: Message[];
@@ -23,6 +33,7 @@
 		onbranch: (message: Message) => void;
 		onvisualize: (message: Message) => void;
 		onremovevisualization: (message: Message) => void;
+		oncomic: (message: Message) => void;
 		visualizingId: string | null;
 	} = $props();
 
@@ -195,6 +206,14 @@
 								<span class="hidden sm:inline">
 									{message.visualization ? 'Re-visualize' : 'Visualize'}
 								</span>
+							</button>
+							<button
+								onclick={() => oncomic(message)}
+								title="Adapt this passage into comic panels"
+								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-[#d4a853] hover:bg-white/6 transition-colors text-xs"
+							>
+								<Clapperboard size={13} />
+								<span class="hidden sm:inline">Comic</span>
 							</button>
 							<button
 								onclick={() => ondelete(message)}

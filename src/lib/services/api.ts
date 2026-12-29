@@ -225,6 +225,7 @@ export async function addPanel(
 	data: {
 		sceneDescription?: string;
 		dialogue?: string;
+		caption?: string;
 		prompt?: string;
 		imageBase64?: string;
 		aspectRatio?: string;
@@ -237,6 +238,7 @@ export async function addPanel(
 		id: uuid(),
 		sceneDescription: data.sceneDescription || '',
 		dialogue: data.dialogue || '',
+		caption: data.caption || '',
 		prompt: data.prompt || '',
 		imageBase64: data.imageBase64 || '',
 		aspectRatio: data.aspectRatio || '3:4',

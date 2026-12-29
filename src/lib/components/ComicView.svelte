@@ -1,70 +1,164 @@
 <script lang="ts">
-	import type { Story } from '$lib/types';
-	import type { Comic, ComicPanel, Character } from '$lib/services/db';
+	import type { Story, Message } from '$lib/types';
+	import type { Comic, ComicPanel } from '$lib/services/db';
 	import * as api from '$lib/services/api';
 	import * as db from '$lib/services/db';
 	import * as imageGen from '$lib/services/imageGen';
+	import * as comicEngine from '$lib/services/comicEngine';
 	import { addToast } from '$lib/stores';
-	import { escapeHtml } from '$lib/utils';
-	import { X, Plus, Pencil, Trash2, LoaderCircle, Images, ChevronLeft } from '@lucide/svelte';
+	import { escapeHtml, truncate } from '$lib/utils';
+	import {
+		X,
+		Plus,
+		Pencil,
+		Trash2,
+		LoaderCircle,
+		Images,
+		ChevronLeft,
+		Wand2,
+		Play,
+		CircleStop,
+		BookOpen
+	} from '@lucide/svelte';
 
 	let {
 		story,
-		onclose
+		onclose,
+		initialSceneId = null
 	}: {
 		story: Story;
 		onclose: () => void;
+		initialSceneId?: string | null;
 	} = $props();
 
+	let comics = $state<Comic[]>([]);
 	let comic = $state<Comic | null>(null);
-	let characters = $state<Character[]>([]);
-	let generating = $state(false);
+	let defaultArtStyle = $state('');
+	let pendingScene = $state<string | null>(null);
+
+	/** Character cards from the story — the single source of truth for appearance. */
+	let characters = $derived(
+		(story.cards ?? [])
+			.filter((c) => c.type === 'character')
+			.map((c) => ({
+				id: c.id,
+				name: c.title,
+				stylePrompt: c.fields?.stylePrompt || '',
+				referenceImage: c.fields?.referenceImage || '',
+				description: Object.entries(c.fields ?? {})
+					.filter(([k]) => k !== 'stylePrompt' && k !== 'referenceImage')
+					.map(([k, v]) => `${k}: ${v}`)
+					.join(', ')
+			}))
+	);
+
 	let generatingPanelId = $state<string | null>(null);
+	let generatingAll = $state(false);
+	let progress = $state({ done: 0, total: 0 });
+	let abortController: AbortController | null = null;
 
 	// Panel modal state
 	let showPanelModal = $state(false);
 	let editingPanel = $state<ComicPanel | null>(null);
 	let panelScene = $state('');
+	let panelCaption = $state('');
 	let panelDialogue = $state('');
 	let panelPrompt = $state('');
+	let panelAspect = $state('3:4');
 	let panelCharacterIds = $state<string[]>([]);
 
 	// New comic modal
 	let showNewComicModal = $state(false);
 	let newComicTitle = $state('');
+	let newComicArtStyle = $state('');
 
-	// Load or create comic
+	// Scene → panels modal
+	let showSceneModal = $state(false);
+	let passages = $state<Message[]>([]);
+	let sceneMessageId = $state('');
+	let sceneText = $state('');
+	let sceneCount = $state(3);
+	let sceneContentMode = $state<comicEngine.ComicContentMode>('faithful');
+	let sceneDirection = $state('');
+	let sceneArtStyle = $state('');
+	let sceneReplace = $state(false);
+	let sceneError = $state('');
+	let planningPanels = $state(false);
+
+	let missingCount = $derived(comic ? comic.panels.filter((p) => !p.imageBase64).length : 0);
+
+	// Load comics
 	async function init() {
-		const comics = await api.listComics(story.id);
-		if (comics.length > 0) {
-			comic = await api.getComic(comics[0].id);
+		const [config, list] = await Promise.all([db.getConfig(), api.listComics(story.id)]);
+		defaultArtStyle = config.artStyle || '';
+		comics = list;
+		if (initialSceneId) {
+			const source = story.messages.find((m) => m.id === initialSceneId);
+			if (source) pendingScene = source.content;
+		}
+		if (list.length > 0) {
+			comic = await api.getComic(list[0].id);
+			if (pendingScene) await openSceneModal(pendingScene);
 		} else {
+			comic = null;
 			showNewComicModal = true;
 		}
-		characters = await api.listCharacters(story.id);
 	}
 
 	$effect(() => {
 		init();
 	});
 
+	async function refreshComic() {
+		if (!comic) return;
+		comic = await api.getComic(comic.id);
+		comics = await api.listComics(story.id);
+	}
+
 	// ── Comic CRUD ───────────────────────
+
+	function openNewComic() {
+		newComicTitle = '';
+		newComicArtStyle = comic?.artStyle || defaultArtStyle;
+		showNewComicModal = true;
+	}
 
 	async function createComic() {
 		if (!newComicTitle.trim()) return;
-		comic = await api.createComic({ storyId: story.id, title: newComicTitle.trim() });
+		comic = await api.createComic({
+			storyId: story.id,
+			title: newComicTitle.trim(),
+			artStyle: newComicArtStyle.trim()
+		});
+		comics = await api.listComics(story.id);
 		showNewComicModal = false;
 		newComicTitle = '';
 		addToast('Comic created', 'success');
+		if (pendingScene) await openSceneModal(pendingScene);
+	}
+
+	async function switchComic(id: string) {
+		if (comic?.id === id) return;
+		comic = await api.getComic(id);
 	}
 
 	async function saveComicTitle(e: Event) {
 		if (!comic) return;
-		const el = e.target as HTMLInputElement;
+		const el = e.currentTarget as HTMLInputElement;
 		const title = el.value.trim() || 'Untitled Comic';
 		if (title !== comic.title) {
 			comic.title = title;
 			await api.updateComic(comic.id, { title });
+			comics = await api.listComics(story.id);
+		}
+	}
+
+	async function saveComicArtStyle(value: string) {
+		if (!comic) return;
+		const style = value.trim();
+		if (style !== (comic.artStyle || '')) {
+			comic.artStyle = style;
+			await api.updateComic(comic.id, { artStyle: style });
 		}
 	}
 
@@ -73,8 +167,10 @@
 	function openAddPanel() {
 		editingPanel = null;
 		panelScene = '';
+		panelCaption = '';
 		panelDialogue = '';
 		panelPrompt = '';
+		panelAspect = '3:4';
 		panelCharacterIds = [];
 		showPanelModal = true;
 	}
@@ -82,8 +178,10 @@
 	function openEditPanel(panel: ComicPanel) {
 		editingPanel = panel;
 		panelScene = panel.sceneDescription;
+		panelCaption = panel.caption ?? '';
 		panelDialogue = panel.dialogue;
 		panelPrompt = panel.prompt;
+		panelAspect = panel.aspectRatio || '3:4';
 		panelCharacterIds = [...(panel.characterIds ?? [])];
 		showPanelModal = true;
 	}
@@ -96,8 +194,10 @@
 
 		const data = {
 			sceneDescription: panelScene.trim(),
+			caption: panelCaption.trim(),
 			dialogue: panelDialogue.trim(),
 			prompt: panelPrompt.trim(),
+			aspectRatio: panelAspect,
 			characterIds: panelCharacterIds
 		};
 
@@ -107,7 +207,7 @@
 			await api.addPanel(comic.id, data);
 		}
 
-		comic = await api.getComic(comic.id);
+		await refreshComic();
 		showPanelModal = false;
 		addToast(editingPanel ? 'Panel updated' : 'Panel added', 'success');
 	}
@@ -115,54 +215,185 @@
 	async function deletePanel(panelId: string) {
 		if (!comic || !confirm('Delete this panel?')) return;
 		await api.deletePanel(comic.id, panelId);
-		comic = await api.getComic(comic.id);
+		await refreshComic();
 		addToast('Panel deleted', 'success');
-	}
-
-	// ── Image Generation ─────────────────
-
-	async function generatePanelImage(panel: ComicPanel) {
-		if (generating || !comic) return;
-
-		generating = true;
-		generatingPanelId = panel.id;
-
-		try {
-			const config = await db.getConfig();
-			const panelChars = characters.filter((c) => (panel.characterIds ?? []).includes(c.id));
-
-			let prompt = panel.prompt || panel.sceneDescription || '';
-
-			if (!panel.prompt) {
-				const parts: string[] = [];
-				if (config.artStyle) parts.push(`Style: ${config.artStyle}`);
-				for (const c of panelChars) {
-					if (c.stylePrompt) parts.push(`Character "${c.name}": ${c.stylePrompt}`);
-				}
-				parts.push(`Scene: ${panel.sceneDescription}`);
-				prompt = parts.join('\n');
-			}
-
-			const imageBase64 = await imageGen.generateImage({ prompt });
-			if (!imageBase64) throw new Error('No image returned from provider');
-
-			await api.updatePanel(comic.id, panel.id, { imageBase64, prompt });
-			comic = await api.getComic(comic.id);
-			addToast('Panel image generated', 'success');
-		} catch (err) {
-			if ((err as Error).name !== 'AbortError') {
-				addToast('Image generation failed: ' + (err as Error).message, 'error');
-			}
-		} finally {
-			generating = false;
-			generatingPanelId = null;
-		}
 	}
 
 	function togglePanelCharacter(id: string) {
 		panelCharacterIds = panelCharacterIds.includes(id)
 			? panelCharacterIds.filter((c) => c !== id)
 			: [...panelCharacterIds, id];
+	}
+
+	// ── Scene → Panels ───────────────────
+
+	async function openSceneModal(preset?: string) {
+		pendingScene = null;
+		const validLeaf = story.messages.some((m) => m.id === story.activeBranchId)
+			? story.activeBranchId
+			: null;
+		const branch = await api.getBranchMessages(story.id, validLeaf, story);
+		passages = branch.filter((m) => m.role === 'assistant');
+		const latest = passages[passages.length - 1];
+		const matched = initialSceneId ? passages.find((m) => m.id === initialSceneId) : undefined;
+		sceneMessageId = matched?.id ?? (preset ? '' : (latest?.id ?? ''));
+		sceneText = preset ?? matched?.content ?? latest?.content ?? '';
+		sceneCount = 3;
+		sceneContentMode = 'faithful';
+		sceneDirection = '';
+		sceneArtStyle = comic?.artStyle || defaultArtStyle;
+		sceneReplace = false;
+		sceneError = '';
+		showSceneModal = true;
+	}
+
+	function onPassageChange(e: Event) {
+		const id = (e.currentTarget as HTMLSelectElement).value;
+		sceneMessageId = id;
+		const found = passages.find((m) => m.id === id);
+		sceneText = found?.content ?? '';
+	}
+
+	async function submitScene(illustrate: boolean) {
+		if (!comic || planningPanels) return;
+		if (!sceneText.trim()) {
+			sceneError = 'Select a passage or paste a scene to adapt.';
+			return;
+		}
+
+		planningPanels = true;
+		sceneError = '';
+		try {
+			const style = sceneArtStyle.trim();
+			if (style !== (comic.artStyle || '')) {
+				await api.updateComic(comic.id, { artStyle: style });
+			}
+
+			const planned = await comicEngine.planComicPanels({
+				sceneText: sceneText.trim(),
+				panelCount: sceneCount,
+				artStyle: style || defaultArtStyle,
+				contentMode: sceneContentMode,
+				direction: sceneDirection.trim() || undefined,
+				storyTitle: story.title,
+				storyTone: story.settings?.tone,
+				characters
+			});
+
+			if (sceneReplace) {
+				await api.updateComic(comic.id, { panels: [] });
+			}
+			const added: ComicPanel[] = [];
+			for (const p of planned) {
+				added.push(
+					await api.addPanel(comic.id, {
+						sceneDescription: p.sceneDescription,
+						caption: p.caption,
+						dialogue: p.dialogue,
+						prompt: p.prompt,
+						aspectRatio: p.aspectRatio,
+						characterIds: p.characterIds
+					})
+				);
+			}
+			await refreshComic();
+			showSceneModal = false;
+			addToast(`${added.length} panel${added.length === 1 ? '' : 's'} planned`, 'success');
+
+			if (illustrate && comic) {
+				const ids = new Set(added.map((p) => p.id));
+				await generatePanels(comic.panels.filter((p) => ids.has(p.id)));
+			}
+		} catch (err) {
+			sceneError = (err as Error).message;
+			addToast('Comic planning failed: ' + (err as Error).message, 'error');
+		} finally {
+			planningPanels = false;
+		}
+	}
+
+	// ── Image Generation ─────────────────
+
+	async function renderPanelImage(panel: ComicPanel, signal?: AbortSignal) {
+		if (!comic) return;
+		const panelChars = characters.filter((c) => (panel.characterIds ?? []).includes(c.id));
+		const prompt = comicEngine.buildPanelImagePrompt({
+			scenePrompt: panel.prompt || panel.sceneDescription,
+			artStyle: comic.artStyle || defaultArtStyle,
+			characters: panelChars
+		});
+
+		const imageBase64 = await imageGen.generateImage({
+			prompt,
+			aspectRatio: panel.aspectRatio || '3:4',
+			signal
+		});
+		if (!imageBase64) throw new Error('No image returned from provider');
+
+		await api.updatePanel(comic.id, panel.id, { imageBase64 });
+		await refreshComic();
+	}
+
+	async function generatePanelImage(panel: ComicPanel) {
+		if (generatingPanelId || generatingAll) return;
+		generatingPanelId = panel.id;
+		try {
+			await renderPanelImage(panel);
+			addToast('Panel image generated', 'success');
+		} catch (err) {
+			if ((err as Error).name !== 'AbortError') {
+				addToast('Image generation failed: ' + (err as Error).message, 'error');
+			}
+		} finally {
+			generatingPanelId = null;
+		}
+	}
+
+	async function generatePanels(targets?: ComicPanel[]) {
+		if (!comic || generatingPanelId || generatingAll) return;
+		const list = targets ?? comic.panels.filter((p) => !p.imageBase64);
+		if (list.length === 0) {
+			addToast('All panels already have images', 'info');
+			return;
+		}
+
+		generatingAll = true;
+		const controller = new AbortController();
+		abortController = controller;
+		progress = { done: 0, total: list.length };
+		let done = 0;
+		let failed = 0;
+
+		for (const panel of list) {
+			if (controller.signal.aborted) break;
+			generatingPanelId = panel.id;
+			try {
+				await renderPanelImage(panel, controller.signal);
+				done++;
+			} catch (err) {
+				if ((err as Error).name === 'AbortError' || controller.signal.aborted) break;
+				failed++;
+				console.error('[ComicView] Panel generation failed:', err);
+				addToast(`Panel ${panel.order + 1} failed: ${(err as Error).message}`, 'error');
+			} finally {
+				generatingPanelId = null;
+				progress = { done, total: list.length };
+			}
+		}
+
+		generatingAll = false;
+		abortController = null;
+		if (controller.signal.aborted) addToast('Image generation stopped', 'info');
+		else if (failed === 0) addToast(`Generated ${done} panel image${done === 1 ? '' : 's'}`, 'success');
+	}
+
+	function stopGeneration() {
+		abortController?.abort();
+	}
+
+	function isLandscape(ratio: string) {
+		const [w, h] = ratio.split(':').map(Number);
+		return w > h;
 	}
 </script>
 
@@ -172,7 +403,7 @@
 			type="button"
 			aria-label="Close"
 			class="absolute inset-0 bg-black/60 backdrop-blur-sm cursor-default"
-			onclick={() => onclose()}
+			onclick={() => (comic ? (showNewComicModal = false) : onclose())}
 		></button>
 		<div
 			class="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-popover border border-border shadow-2xl flex flex-col overflow-hidden"
@@ -187,7 +418,7 @@
 					<h2 class="text-foreground">New Comic</h2>
 				</div>
 				<button
-					onclick={() => onclose()}
+					onclick={() => (comic ? (showNewComicModal = false) : onclose())}
 					class="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/6 transition-colors"
 				>
 					<X size={18} />
@@ -208,19 +439,205 @@
 						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
 					/>
 				</div>
+				<div>
+					<label for="comic-style-input" class="text-xs text-muted-foreground block mb-1.5"
+						>Art style (optional)</label
+					>
+					<input
+						id="comic-style-input"
+						bind:value={newComicArtStyle}
+						placeholder="e.g. manhwa, ink illustration, dark fantasy…"
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+					/>
+				</div>
 			</div>
 			<div class="px-5 py-4 border-t border-border flex gap-3">
 				<button
-					onclick={() => onclose()}
+					onclick={() => (comic ? (showNewComicModal = false) : onclose())}
 					class="flex-1 py-2.5 rounded-xl bg-white/5 border border-border text-muted-foreground hover:text-foreground hover:bg-white/8 text-sm transition-colors"
 				>
 					Cancel
 				</button>
 				<button
 					onclick={createComic}
-					class="flex-1 py-2.5 rounded-xl bg-primary hover:bg-[#d4a853] text-primary-foreground text-sm transition-colors"
+					disabled={!newComicTitle.trim()}
+					class="flex-1 py-2.5 rounded-xl bg-primary hover:bg-[#d4a853] text-primary-foreground text-sm disabled:opacity-30 transition-colors"
 				>
 					Create
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if showSceneModal}
+	<div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+		<button
+			type="button"
+			aria-label="Close"
+			class="absolute inset-0 bg-black/60 backdrop-blur-sm cursor-default"
+			onclick={() => (showSceneModal = false)}
+		></button>
+		<div
+			class="relative w-full sm:max-w-xl h-[92dvh] sm:h-[86dvh] rounded-t-2xl sm:rounded-2xl bg-popover border border-border shadow-2xl flex flex-col overflow-hidden"
+		>
+			<div class="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
+				<div class="flex items-center gap-2">
+					<Wand2 size={16} class="text-primary" />
+					<h2 class="text-foreground">Adapt a Scene into Comic Panels</h2>
+				</div>
+				<button
+					onclick={() => (showSceneModal = false)}
+					class="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/6 transition-colors"
+				>
+					<X size={18} />
+				</button>
+			</div>
+
+			<div class="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+				<div>
+					<label for="scene-passage" class="text-xs text-muted-foreground block mb-1.5">
+						Story passage
+					</label>
+					<select
+						id="scene-passage"
+						value={sceneMessageId}
+						onchange={onPassageChange}
+						class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+					>
+						<option value="">— Custom scene (edit below) —</option>
+						{#each passages as m, i (m.id)}
+							<option value={m.id}>
+								Passage {i + 1} · {truncate(m.content.replace(/\s+/g, ' '), 72)}
+							</option>
+						{/each}
+					</select>
+				</div>
+
+				<div>
+					<label for="scene-text" class="text-xs text-muted-foreground block mb-1.5">
+						Scene to adapt *
+					</label>
+					<textarea
+						id="scene-text"
+						bind:value={sceneText}
+						rows={6}
+						placeholder="Paste a scene, or choose a passage above…"
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-y leading-relaxed"
+					></textarea>
+				</div>
+
+				<div class="grid grid-cols-2 gap-3">
+					<div>
+						<label for="scene-count" class="text-xs text-muted-foreground block mb-1.5"
+							>Panels</label
+						>
+						<select
+							id="scene-count"
+							bind:value={sceneCount}
+							class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+						>
+							{#each [1, 2, 3, 4, 5, 6] as n (n)}
+								<option value={n}>{n} panel{n === 1 ? '' : 's'}</option>
+							{/each}
+						</select>
+					</div>
+					<div>
+						<label for="scene-mode" class="text-xs text-muted-foreground block mb-1.5"
+							>Content</label
+						>
+						<select
+							id="scene-mode"
+							bind:value={sceneContentMode}
+							class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+						>
+							<option value="faithful">Faithful to scene</option>
+							<option value="suggestive">Suggestive</option>
+							<option value="explicit">Explicit (uncensored)</option>
+						</select>
+					</div>
+				</div>
+
+				{#if sceneContentMode === 'explicit'}
+					<p class="text-[11px] text-amber-300/80 leading-relaxed -mt-2">
+						Explicit prompts are passed directly to your local ComfyUI model without filtering.
+						Script planning uses the “Prompts &amp; Comic Script” route — for refused scenes, point
+						that route at a local uncensored model in Settings → API Manager.
+					</p>
+				{/if}
+
+				<div>
+					<label for="scene-art-style" class="text-xs text-muted-foreground block mb-1.5"
+						>Art style</label
+					>
+					<input
+						id="scene-art-style"
+						bind:value={sceneArtStyle}
+						placeholder={defaultArtStyle ? `Default: ${defaultArtStyle}` : 'e.g. manhwa, dark ink…'}
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+					/>
+				</div>
+
+				<div>
+					<label for="scene-direction" class="text-xs text-muted-foreground block mb-1.5"
+						>Director's notes (optional)</label
+					>
+					<textarea
+						id="scene-direction"
+						bind:value={sceneDirection}
+						rows={2}
+						placeholder="Camera angles, pacing, what to emphasize…"
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-none"
+					></textarea>
+				</div>
+
+				{#if comic && comic.panels.length > 0}
+					<label class="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+						<input
+							type="checkbox"
+							bind:checked={sceneReplace}
+							class="accent-[#d4a853]"
+						/>
+						Replace the {comic.panels.length} existing panel{comic.panels.length === 1 ? '' : 's'}
+						in this comic
+					</label>
+				{/if}
+
+				{#if sceneError}
+					<div
+						class="p-3 rounded-xl bg-red-400/8 border border-red-400/25 text-xs text-red-300 leading-relaxed"
+					>
+						{sceneError}
+					</div>
+				{/if}
+			</div>
+
+			<div class="px-5 py-4 border-t border-border flex flex-wrap gap-2 shrink-0">
+				<button
+					onclick={() => (showSceneModal = false)}
+					class="flex-1 py-2.5 rounded-xl bg-white/5 border border-border text-muted-foreground hover:text-foreground hover:bg-white/8 text-sm transition-colors"
+				>
+					Cancel
+				</button>
+				<button
+					onclick={() => submitScene(false)}
+					disabled={planningPanels || !sceneText.trim()}
+					class="flex-1 py-2.5 rounded-xl bg-white/6 border border-primary/30 text-[#d4a853] hover:bg-primary/10 disabled:opacity-30 text-sm transition-colors"
+				>
+					{planningPanels ? 'Planning…' : 'Plan only'}
+				</button>
+				<button
+					onclick={() => submitScene(true)}
+					disabled={planningPanels || !sceneText.trim()}
+					class="flex-1 py-2.5 rounded-xl bg-primary hover:bg-[#d4a853] text-primary-foreground disabled:opacity-30 text-sm transition-colors flex items-center justify-center gap-1.5"
+				>
+					{#if planningPanels}
+						<LoaderCircle size={14} class="animate-spin" />
+						Planning…
+					{:else}
+						<Wand2 size={14} />
+						Plan &amp; illustrate
+					{/if}
 				</button>
 			</div>
 		</div>
@@ -261,8 +678,19 @@
 					></textarea>
 				</div>
 				<div>
+					<label for="panel-caption" class="text-xs text-muted-foreground block mb-1.5"
+						>Caption / Narration</label
+					>
+					<input
+						id="panel-caption"
+						bind:value={panelCaption}
+						placeholder="Optional narration box..."
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+					/>
+				</div>
+				<div>
 					<label for="panel-dialogue" class="text-xs text-muted-foreground block mb-1.5"
-						>Dialogue / Caption</label
+						>Dialogue / Speech Bubble</label
 					>
 					<textarea
 						id="panel-dialogue"
@@ -283,6 +711,20 @@
 						rows={2}
 						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-none"
 					></textarea>
+				</div>
+				<div>
+					<label for="panel-aspect" class="text-xs text-muted-foreground block mb-1.5"
+						>Panel Aspect Ratio</label
+					>
+					<select
+						id="panel-aspect"
+						bind:value={panelAspect}
+						class="w-full bg-input-background border border-border text-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+					>
+						{#each comicEngine.PANEL_ASPECT_RATIOS as ratio (ratio)}
+							<option value={ratio}>{ratio}</option>
+						{/each}
+					</select>
 				</div>
 				{#if characters.length > 0}
 					<div>
@@ -343,6 +785,19 @@
 		</button>
 
 		{#if comic}
+			{#if comics.length > 1}
+				<select
+					value={comic.id}
+					onchange={(e) => switchComic(e.currentTarget.value)}
+					disabled={generatingAll}
+					title="Switch comic"
+					class="shrink-0 max-w-[120px] bg-input-background border border-border text-muted-foreground text-[11px] rounded-lg px-2 py-1 outline-none focus:border-primary/40 disabled:opacity-40"
+				>
+					{#each comics as c (c.id)}
+						<option value={c.id}>{c.title}</option>
+					{/each}
+				</select>
+			{/if}
 			<input
 				value={comic.title}
 				onblur={saveComicTitle}
@@ -354,6 +809,14 @@
 			<span class="text-[10px] text-muted-foreground shrink-0">
 				{comic.panels.length} panel{comic.panels.length === 1 ? '' : 's'}
 			</span>
+			<button
+				onclick={openNewComic}
+				disabled={generatingAll}
+				title="New comic"
+				class="p-1.5 rounded-lg text-muted-foreground hover:text-[#d4a853] hover:bg-white/6 disabled:opacity-30 transition-colors"
+			>
+				<Plus size={16} />
+			</button>
 		{/if}
 	</header>
 
@@ -363,19 +826,22 @@
 			<div
 				class="w-56 shrink-0 border-r border-border bg-sidebar flex flex-col overflow-y-auto max-md:hidden"
 			>
-				<div class="px-3 pt-3 pb-2">
-					<div class="text-[10px] text-muted-foreground uppercase tracking-widest">Characters</div>
+				<div class="px-3 pt-3 pb-2 flex items-center gap-1.5">
+					<BookOpen size={11} class="text-primary/70" />
+					<div class="text-[10px] text-muted-foreground uppercase tracking-widest">
+						Character Cards
+					</div>
 				</div>
 				<div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
 					{#if characters.length === 0}
 						<p class="text-xs text-muted-foreground text-center py-6 px-2 leading-relaxed">
-							Create character cards in the Cards tab to use them in panels.
+							Add character cards in the Cards tab to keep their appearance consistent across panels.
 						</p>
 					{:else}
 						{#each characters as c (c.id)}
 							<div class="flex items-center gap-2 p-2 rounded-lg bg-card border border-border">
 								<div
-									class="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-xs font-bold bg-primary/15 text-primary border border-primary/30"
+									class="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-xs font-bold bg-primary/15 text-primary border border-primary/30 overflow-hidden"
 								>
 									{#if c.referenceImage}
 										<img
@@ -403,34 +869,98 @@
 
 			<!-- Panel grid -->
 			<div class="flex-1 overflow-y-auto">
-				<div class="flex flex-col items-center gap-8 py-8 px-4 pb-24">
+				<div class="flex flex-col items-center gap-6 py-5 px-4 pb-24">
+					<!-- Scene / generation toolbar -->
+					<div class="w-full max-w-[560px] space-y-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<button
+								onclick={() => openSceneModal()}
+								disabled={generatingAll}
+								class="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary/15 border border-primary/35 text-[#d4a853] hover:bg-primary/25 disabled:opacity-30 text-xs transition-colors"
+							>
+								<Wand2 size={13} />
+								From scene
+							</button>
+							{#if missingCount > 0 && !generatingAll}
+								<button
+									onclick={() => generatePanels()}
+									class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 border border-border text-muted-foreground hover:text-foreground hover:bg-white/8 text-xs transition-colors"
+								>
+									<Play size={12} />
+									Illustrate all ({missingCount})
+								</button>
+							{/if}
+							{#if generatingAll}
+								<div
+									class="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/5 border border-border text-xs text-muted-foreground"
+								>
+									<LoaderCircle size={13} class="animate-spin text-primary" />
+									<span>Generating {progress.done}/{progress.total}…</span>
+									<button
+										onclick={stopGeneration}
+										title="Stop generation"
+										class="p-0.5 text-red-400 hover:text-red-300 transition-colors"
+									>
+										<CircleStop size={14} />
+									</button>
+								</div>
+							{/if}
+							<button
+								onclick={openAddPanel}
+								disabled={generatingAll}
+								class="ml-auto flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/5 border border-border text-muted-foreground hover:text-foreground hover:bg-white/8 text-xs disabled:opacity-30 transition-colors"
+							>
+								<Plus size={13} />
+								Panel
+							</button>
+						</div>
+						<input
+							value={comic.artStyle}
+							onchange={(e) => saveComicArtStyle(e.currentTarget.value)}
+							placeholder={defaultArtStyle ? `Art style: ${defaultArtStyle}` : 'Art style for this comic…'}
+							title="Applied to every generated panel (leave blank to use the default art style)"
+							class="w-full bg-input-background/60 border border-border text-foreground placeholder:text-muted-foreground/60 rounded-lg px-3 py-1.5 text-[11px] outline-none focus:border-primary/40"
+						/>
+					</div>
+
 					{#if comic.panels.length === 0}
-						<div class="flex flex-col items-center justify-center py-20 text-center">
+						<div class="flex flex-col items-center justify-center py-16 text-center">
 							<div
 								class="w-14 h-14 rounded-2xl bg-secondary border border-border flex items-center justify-center mb-4"
 							>
 								<Images size={24} class="text-primary/40" />
 							</div>
 							<p class="text-foreground mb-1 font-serif text-lg">No panels yet</p>
-							<p class="text-sm text-muted-foreground mb-6 max-w-xs">
-								Add panels to build your comic. Each panel can have a scene, dialogue, and a
-								generated image.
+							<p class="text-sm text-muted-foreground mb-6 max-w-xs leading-relaxed">
+								Pick a passage from your story to break into comic panels, or add a single panel by hand.
 							</p>
-							<button
-								onclick={openAddPanel}
-								class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary hover:bg-[#d4a853] text-primary-foreground transition-colors text-sm"
-							>
-								<Plus size={15} />
-								Add First Panel
-							</button>
+							<div class="flex flex-wrap justify-center gap-2">
+								<button
+									onclick={() => openSceneModal()}
+									class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary hover:bg-[#d4a853] text-primary-foreground transition-colors text-sm"
+								>
+									<Wand2 size={15} />
+									From scene
+								</button>
+								<button
+									onclick={openAddPanel}
+									class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/5 border border-border text-muted-foreground hover:text-foreground transition-colors text-sm"
+								>
+									<Plus size={15} />
+									Add First Panel
+								</button>
+							</div>
 						</div>
 					{:else}
 						{#each comic.panels as panel, i (panel.id)}
-							<div class="w-full max-w-[360px] relative group">
+							{@const ratio = panel.aspectRatio || '3:4'}
+							<div
+								class="w-full {isLandscape(ratio) ? 'max-w-[520px]' : 'max-w-[360px]'} relative group"
+							>
 								<!-- Panel image / placeholder -->
 								<div
 									class="relative rounded-lg overflow-hidden border border-border bg-card shadow-lg shadow-black/30 transition-transform hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/40"
-									style="aspect-ratio: 3/4;"
+									style="aspect-ratio: {ratio.replace(':', ' / ')};"
 								>
 									{#if panel.imageBase64}
 										<img
@@ -439,17 +969,32 @@
 											class="w-full h-full object-cover"
 										/>
 									{:else}
-										<div
-											class="w-full h-full flex items-center justify-center text-sm text-muted-foreground"
-										>
+										<div class="w-full h-full flex items-center justify-center p-4 text-center">
 											{#if generatingPanelId === panel.id}
-												<div class="flex items-center gap-2">
+												<div class="flex items-center gap-2 text-xs text-muted-foreground">
 													<LoaderCircle size={16} class="animate-spin text-primary" />
-													Generating...
+													Generating…
 												</div>
 											{:else}
-												Click generate to create image
+												<div class="space-y-2">
+													<p class="text-xs text-muted-foreground/80 line-clamp-4 leading-relaxed">
+														{panel.sceneDescription}
+													</p>
+													<p class="text-[10px] text-primary/60">Click 🎨 to illustrate</p>
+												</div>
 											{/if}
+										</div>
+									{/if}
+
+									<!-- Narration caption -->
+									{#if panel.caption}
+										<div class="absolute top-0 inset-x-0 flex p-3 pointer-events-none">
+											<div
+												class="bg-black/80 text-[#f3e7d0] border-l-2 border-primary/70 px-3 py-2 rounded-r-lg text-[12px] italic leading-relaxed max-w-[85%] pointer-events-auto"
+											>
+												<!-- eslint-disable-next-line svelte/no-at-html-tags -- escapeHtml prevents XSS -->
+												{@html escapeHtml(panel.caption)}
+											</div>
 										</div>
 									{/if}
 
@@ -479,7 +1024,7 @@
 										</button>
 										<button
 											onclick={() => generatePanelImage(panel)}
-											disabled={generating}
+											disabled={generatingPanelId !== null || generatingAll}
 											title="Generate image"
 											class="p-1.5 rounded-md bg-black/60 backdrop-blur text-white hover:bg-black/80 disabled:opacity-30 disabled:pointer-events-none transition-colors"
 										>

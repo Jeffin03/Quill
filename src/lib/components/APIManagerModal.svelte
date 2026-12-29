@@ -3,7 +3,7 @@
 	import * as db from '$lib/services/db';
 	import { uuid } from '$lib/utils';
 	import { addToast } from '$lib/stores';
-	import { NIM_MODELS } from '$lib/services/imageGen';
+	import { NIM_MODELS, discoverComfyCheckpoints } from '$lib/services/imageGen';
 	import {
 		X,
 		Plus,
@@ -27,6 +27,10 @@
 	let maxTokens = $state(2048);
 	let temperature = $state(0.85);
 	let artStyle = $state('');
+	let comfySteps = $state(25);
+	let comfyCfg = $state(7);
+	let comfyClipSkip = $state(-2);
+	let negativePrompt = $state('');
 
 	$effect(() => {
 		db.getConfig().then((cfg) => {
@@ -34,6 +38,10 @@
 			maxTokens = cfg.maxTokens ?? 2048;
 			temperature = cfg.temperature ?? 0.85;
 			artStyle = cfg.artStyle ?? '';
+			comfySteps = cfg.comfySteps ?? 25;
+			comfyCfg = cfg.comfyCfg ?? 7;
+			comfyClipSkip = cfg.comfyClipSkip ?? -2;
+			negativePrompt = cfg.negativePrompt ?? '';
 		});
 	});
 
@@ -83,14 +91,14 @@
 	const ROUTING_ROWS: { key: keyof FeatureRouting; label: string }[] = [
 		{ key: 'story', label: 'Story Generation' },
 		{ key: 'cards', label: 'Card Extraction' },
-		{ key: 'prompts', label: 'Style Prompts' },
+		{ key: 'prompts', label: 'Prompts & Comic Script' },
 		{ key: 'image', label: 'Image Generation' }
 	];
 
 	const TEXT_FEATURES: { key: keyof FeatureRouting; label: string }[] = [
 		{ key: 'story', label: 'Story Generation' },
 		{ key: 'cards', label: 'Card Extraction' },
-		{ key: 'prompts', label: 'Style Prompts' }
+		{ key: 'prompts', label: 'Prompts & Comic Script' }
 	];
 
 	const IMAGE_FEATURES: { key: keyof FeatureRouting; label: string }[] = [
@@ -147,7 +155,15 @@
 
 	function saveDefaults() {
 		if (!config) return;
-		db.saveConfig({ maxTokens, temperature, artStyle }).then((c) => (config = c));
+		db.saveConfig({
+			maxTokens,
+			temperature,
+			artStyle,
+			comfySteps,
+			comfyCfg,
+			comfyClipSkip,
+			negativePrompt
+		}).then((c) => (config = c));
 	}
 
 	// ── Stepper state ────────────────────────
@@ -184,6 +200,7 @@
 
 	let discoveredModels = $state<DiscoveredModel[]>([]);
 	let discoveringModels = $state(false);
+	let discoveryMessage = $state('');
 	let selectedDiscovered = $derived(discoveredModels.find((m) => m.id === model.trim()));
 
 	// Auto-discover models when entering step 2
@@ -213,8 +230,28 @@
 	}
 
 	function parseHostPort(url: string) {
-		const m = url.match(/^https?:\/\/([^:/]+)(?::(\d+))?/);
+		if (/^https?:\/\//i.test(url)) {
+			try {
+				const parsed = new URL(url);
+				const loopback =
+					parsed.hostname === 'localhost' ||
+					parsed.hostname === '127.0.0.1' ||
+					parsed.hostname === '[::1]' ||
+					parsed.hostname === '::1';
+				if (!loopback) return { host: url.replace(/\/+$/, ''), port: '' };
+				return { host: parsed.hostname, port: parsed.port || '8188' };
+			} catch {
+				// Fall through to simple host:port parsing.
+			}
+		}
+		const m = url.match(/^([^:/]+)(?::(\d+))?/);
 		return { host: m?.[1] || 'localhost', port: m?.[2] || '' };
+	}
+
+	function resolveLocalHost(h: string, p: string, providerId?: string): string {
+		const trimmed = h.trim();
+		if (/^https?:\/\//i.test(trimmed)) return trimmed.replace(/\/+$/, '');
+		return `http://${trimmed || 'localhost'}:${p || LOCAL_DEFAULT_PORT[providerId || ''] || ''}`;
 	}
 
 	function startAdd() {
@@ -291,6 +328,7 @@
 	async function discoverModels() {
 		discoveringModels = true;
 		discoveredModels = [];
+		discoveryMessage = '';
 		try {
 			let models: DiscoveredModel[] = [];
 			if (selectedProvider === 'ollama') {
@@ -370,6 +408,22 @@
 				if (models.length === 0) {
 					models = NIM_MODELS.map((m) => ({ id: m.id, name: m.name, free: true }));
 				}
+			} else if (selectedProvider === 'comfyui' && host) {
+				try {
+					const baseUrl = resolveLocalHost(host, port, selectedProvider);
+					const checkpoints = await discoverComfyCheckpoints(
+						baseUrl,
+						AbortSignal.timeout(6000),
+						apiKey || undefined
+					);
+					models = checkpoints.map((id) => ({ id, name: id, free: true }));
+					if (models.length === 0) {
+						discoveryMessage =
+							'ComfyUI is reachable, but no checkpoints are installed. Add a .safetensors model to ComfyUI/models/checkpoints, then retry.';
+					}
+				} catch (err) {
+					discoveryMessage = (err as Error).message;
+				}
 			}
 			discoveredModels = models;
 			if (models.length > 0) {
@@ -396,8 +450,12 @@
 		const entry: APIEntry = {
 			id: editingEntryId || uuid(),
 			provider: prov.id as APIEntry['provider'],
-			host: isLocal ? `http://${host}:${port}` : '',
-			apiKey: isLocal ? undefined : apiKey || undefined,
+			host: isLocal ? resolveLocalHost(host, port, prov.id) : '',
+			apiKey: isLocal
+				? prov.id === 'comfyui'
+					? apiKey || undefined
+					: undefined
+				: apiKey || undefined,
 			model: trimmedModel,
 			label: label.trim() || prov.name,
 			contextLength: resolvedContextLength,
@@ -598,6 +656,73 @@
 								Applied to every image generation prompt.
 							</p>
 						</div>
+						<div class="p-2.5 rounded-xl bg-card border border-border space-y-2">
+							<div class="text-[10px] text-muted-foreground uppercase tracking-widest">
+								ComfyUI Sampler
+							</div>
+							<div class="grid grid-cols-3 gap-2">
+								<div>
+									<label for="comfy-steps" class="text-[10px] text-muted-foreground block mb-1"
+										>Steps</label
+									>
+									<input
+										id="comfy-steps"
+										type="number"
+										min={4}
+										max={80}
+										bind:value={comfySteps}
+										onchange={saveDefaults}
+										class="w-full bg-input-background border border-border text-foreground text-sm h-8 rounded-lg px-2 outline-none focus:border-primary/40"
+									/>
+								</div>
+								<div>
+									<label for="comfy-cfg" class="text-[10px] text-muted-foreground block mb-1"
+										>CFG</label
+									>
+									<input
+										id="comfy-cfg"
+										type="number"
+										min={1}
+										max={20}
+										step={0.5}
+										bind:value={comfyCfg}
+										onchange={saveDefaults}
+										class="w-full bg-input-background border border-border text-foreground text-sm h-8 rounded-lg px-2 outline-none focus:border-primary/40"
+									/>
+								</div>
+								<div>
+									<label for="comfy-clip" class="text-[10px] text-muted-foreground block mb-1"
+										>Clip skip</label
+									>
+									<input
+										id="comfy-clip"
+										type="number"
+										min={-8}
+										max={-1}
+										bind:value={comfyClipSkip}
+										onchange={saveDefaults}
+										class="w-full bg-input-background border border-border text-foreground text-sm h-8 rounded-lg px-2 outline-none focus:border-primary/40"
+									/>
+								</div>
+							</div>
+							<div>
+								<label for="comfy-negative" class="text-[10px] text-muted-foreground block mb-1"
+									>Negative prompt (blank = comic default)</label
+								>
+								<textarea
+									id="comfy-negative"
+									bind:value={negativePrompt}
+									rows={2}
+									onchange={saveDefaults}
+									placeholder="Clear to use built-in comic negative prompt…"
+									class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground/60 text-xs rounded-lg px-2 py-1.5 outline-none focus:border-primary/40 resize-none"
+								></textarea>
+							</div>
+							<p class="text-[10px] text-muted-foreground/60">
+								Clip skip -2 suits most Illustrious / Pony / NoobAI anime checkpoints; use -1 for
+								models that want full CLIP.
+							</p>
+						</div>
 						<div class="grid grid-cols-2 gap-2">
 							<div class="p-2.5 rounded-xl bg-card border border-border">
 								<div class="text-[10px] text-muted-foreground mb-1.5">Max Tokens</div>
@@ -734,6 +859,27 @@
 										<QrCode size={16} />
 									</button>
 								</div>
+								{#if selectedProvider === 'comfyui'}
+									<p class="text-[10px] text-muted-foreground/70 leading-relaxed">
+										ComfyUI blocks cross-origin browser requests. Run <code
+											class="text-[#d4a853]">node comfy-proxy.mjs</code
+										> and use port <code class="text-[#d4a853]">8189</code>, or paste a full HTTPS
+										tunnel URL here (e.g. <code class="text-[#d4a853]">https://…ts.net</code>). Quill
+										also tries the bridge automatically when 8188 returns 403.
+									</p>
+									<div>
+										<label for="comfy-token" class="text-xs text-muted-foreground block mb-1.5">
+											Bridge token (optional, required if <code>COMFY_BRIDGE_TOKEN</code> is set)
+										</label>
+										<input
+											id="comfy-token"
+											type="password"
+											bind:value={apiKey}
+											placeholder="Leave blank unless you protected the bridge"
+											class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+										/>
+									</div>
+								{/if}
 							{:else}
 								<div>
 									<label for="api-key" class="text-xs text-muted-foreground block mb-1.5"
@@ -765,6 +911,13 @@
 									Enter the model to use
 								{/if}
 							</p>
+							{#if discoveryMessage}
+								<div
+									class="p-2.5 rounded-xl bg-amber-400/8 border border-amber-400/20 text-[11px] text-amber-300/90 leading-relaxed"
+								>
+									{discoveryMessage}
+								</div>
+							{/if}
 							<div>
 								<label for="api-model" class="text-xs text-muted-foreground block mb-1.5"
 									>Model</label
@@ -787,27 +940,29 @@
 									Use the model name exactly as your provider expects it.
 								</p>
 							</div>
-							<div>
-								<label for="api-context-length" class="text-xs text-muted-foreground block mb-1.5">
-									Context window (tokens)
-								</label>
-								<input
-									id="api-context-length"
-									type="number"
-									min="2048"
-									step="1024"
-									bind:value={contextLength}
-									oninput={() => (contextLengthDirty = true)}
-									placeholder={selectedDiscovered?.contextLength
-										? String(selectedDiscovered.contextLength)
-										: 'Auto-detect'}
-									class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
-								/>
-								<p class="text-[10px] text-muted-foreground/60 mt-1.5">
-									Auto-detected when the provider reports it. Quill reserves output tokens and trims
-									old turns when the story exceeds this window.
-								</p>
-							</div>
+							{#if entryCapabilities.text}
+								<div>
+									<label for="api-context-length" class="text-xs text-muted-foreground block mb-1.5">
+										Context window (tokens)
+									</label>
+									<input
+										id="api-context-length"
+										type="number"
+										min="2048"
+										step="1024"
+										bind:value={contextLength}
+										oninput={() => (contextLengthDirty = true)}
+										placeholder={selectedDiscovered?.contextLength
+											? String(selectedDiscovered.contextLength)
+											: 'Auto-detect'}
+										class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+									/>
+									<p class="text-[10px] text-muted-foreground/60 mt-1.5">
+										Auto-detected when the provider reports it. Quill reserves output tokens and trims
+										old turns when the story exceeds this window.
+									</p>
+								</div>
+							{/if}
 							{#if model}
 								<div
 									class="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-400/8 border border-emerald-400/20"

@@ -8,6 +8,17 @@ Based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Scene → comic panel planning — choose a passage from the active branch (or click **Comic** on any passage / paste a custom scene), pick 1–6 panels, content mode (faithful / suggestive / explicit), art style and director's notes; an LLM breaks it into ordered panels with captions, dialogue, visual prompts, aspect ratios, and matched character cards
+- "Plan & illustrate" and sequential "Illustrate all" generation with progress and a Stop button; panels store captions and per-panel aspect ratios, and share character style prompts from context cards
+- `comfy-proxy.mjs` (`npm run comfy-proxy`) — local CORS bridge on port 8189 so the browser-installed PWA can talk to ComfyUI on 8188 despite ComfyUI's Host/Origin restrictions; Quill automatically falls back to it when a direct 8188 request is blocked. Supports optional `COMFY_BRIDGE_TOKEN` auth and full HTTPS tunnel URLs (Tailscale / Cloudflare Tunnel) for phone access.
+- ComfyUI checkpoint discovery in the API Manager, 6 GB VRAM-friendly aspect-ratio dimensions, CLIP skip node, editable sampler defaults (steps / CFG / clip skip / negative prompt), readable ComfyUI validation/execution errors, and abortable 240s polling
+- Explicit comic scenes — image prompts go untouched to local ComfyUI; scene planning reuses the sanitize/local-uncensored-fallback pipeline when routed to a gated model
+
+### Changed
+
+- ComicView now uses story character cards (with style prompts and reference images) instead of the unused legacy `characters` store
+- "Prompts" routing is now labelled "Prompts & Comic Script" and drives comic panel planning
+
 - Per-model context windows — auto-detected from OpenRouter, NIM, LM Studio, and Ollama during model discovery, with a manual override in the API manager
 - Token-budgeted history — requests now reserve output tokens and trim old turns to fit the active model instead of sending a fixed 20-message slice
 - Rolling story recap — the existing card-extraction call now also maintains a compact "Story so far" summary; dropped turns fall back to a deterministic compressed recap when extraction fails

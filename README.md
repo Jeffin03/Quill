@@ -7,7 +7,8 @@ An AI-powered fanfic co-writing studio. You direct the story, the AI writes the 
 - **AI story generation** — streaming, multi-provider (OpenRouter, NVIDIA NIM, LM Studio, Ollama, ComfyUI)
 - **Branching narratives** — fork timelines from any message, switch between branches, rewind
 - **Context cards** — character, relationship, plot, world, arc tracking with auto-extraction
-- **Comic creation** — vertical manhwa-scroll panel grid with speech bubbles and image generation
+- **Comic creation** — vertical scroll panel grid with captions, speech bubbles, per-panel aspect ratios, and image generation
+- **Scene → comic panels** — pick a story passage (or paste a scene) and break it into a few ordered panels with dialogue, captions and visual prompts; explicit scenes are supported end-to-end
 - **Scene visualization** — generate images for any passage using NIM or ComfyUI
 - **Content sanitization** — gated API support with uncensored rewrite pipeline
 - **PWA** — installable, offline-capable
@@ -32,6 +33,50 @@ Quill needs an OpenAI-compatible API. Options:
    ```
 
 2. **Cloud** — Add an OpenRouter or NVIDIA NIM connection in Settings → API Manager.
+
+## ComfyUI Setup (Comic Panels)
+
+Quill talks to ComfyUI directly from your browser. ComfyUI's default server rejects requests from other ports/origins, so a tiny CORS bridge is included:
+
+```bash
+node comfy-proxy.mjs
+# or: npm run comfy-proxy
+```
+
+This listens on `http://localhost:8189` and forwards to ComfyUI on `http://127.0.0.1:8188` (override with `COMFY_URL` / `PORT` / `HOST`). Then in **Settings → API Manager → Add → ComfyUI**, set Host `localhost`, Port `8189`, and pick one of your installed checkpoints. If you already launched ComfyUI with `--enable-cors-header "*"`, you can use port `8188` directly; Quill also tries the bridge automatically when a direct `localhost:8188` request is blocked.
+
+You need at least one checkpoint in ComfyUI's `models/checkpoints` folder. Checkpoint discovery will list what's installed.
+
+### Recommended checkpoints for anime / manhwa comics on 6 GB VRAM
+
+Download `.safetensors` from [CivitAI](https://civitai.com) or Hugging Face and drop it into `/home/jeffin/ComfyUI-Shared/models/checkpoints` (restart ComfyUI Desktop afterwards):
+
+| Model | Why | Notes |
+| --- | --- | --- |
+| **WAI-illustrious-SDXL** (v17+) | Best single-file starting point: strong anime/manhwa look, character recognition, NSFW via Danbooru rating tags, integrated VAE | ~6.8 GB; Illustrious ecosystem LoRAs |
+| **NoobAI-XL** (v-pred or eps) | Deepest character knowledge and prompt adherence, trained on Danbooru + e621 (uncensored) | ~6.5 GB; v-pred works with Quill's Euler sampler; non-commercial licence |
+| **Animagine XL 4.0 Opt / Opt Clear** | Cleanest modern anime out of the box, needs less tag engineering | ~6.5 GB; smaller character/LoRA library |
+| **Pony Diffusion V6 XL** | Huge LoRA library, broad cartoon/furry coverage, explicit `rating_explicit` tag | ~6.9 GB + external VAE; uses `score_9, score_8_up, score_7_up` prompting |
+| **Anything V5** (SD 1.5) | Fast, comfortable fallback if SDXL is too slow/OOM on 6 GB | ~2 GB, 512–768px, huge LoRA library |
+
+The built-in sampler defaults (**Steps 25, CFG 7, Clip skip -2, Euler/normal**, ~768×1024 portraits) suit Illustrious / NoobAI / Pony checkpoints and keep memory use in check on an RTX 3050 6 GB. You can tune steps, CFG, clip skip and the negative prompt anytime in **Settings → API Manager → Defaults**. If a checkpoint runs out of memory, launch ComfyUI with `--lowvram` or `--medvram`, or pick an SD 1.5 model.
+
+### Using comic generation from your phone
+
+Your phone cannot reach `localhost`, and an HTTPS PWA cannot call plain `http://<LAN-IP>:8189` (mixed content), so expose the **bridge over HTTPS** rather than raw ComfyUI:
+
+1. **Private tailnet (recommended)** — install [Tailscale](https://tailscale.com) on the desktop and phone, then on the desktop run `tailscale serve --bg 8189`. In Quill's ComfyUI connection, paste the full `https://<host>.<tailnet>.ts.net` URL into the Host field (leave Port blank).
+2. **Public quick tunnel** — run `cloudflared tunnel --url http://localhost:8189` and paste the generated `https://<name>.trycloudflare.com` URL into Host. Because this URL is public, protect the bridge with a token:
+
+   ```bash
+   COMFY_BRIDGE_TOKEN='a-long-random-secret' node comfy-proxy.mjs
+   ```
+
+   and enter the same secret in the ComfyUI connection's **Bridge token** field.
+
+Restart the bridge whenever you change `COMFY_BRIDGE_TOKEN`.
+
+For explicit panels, image prompts are sent straight to your local ComfyUI model without filtering. For *script planning* (breaking a scene into panels), route **Prompts & Comic Script** in the API Manager to a local uncensored text model (LM Studio / Ollama). If a gated model refuses, Quill automatically falls back to a configured local model.
 
 ## Build
 

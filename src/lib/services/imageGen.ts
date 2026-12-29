@@ -39,14 +39,55 @@ export function getImageEntry(config: AppConfig): APIEntry | undefined {
 
 export interface GenerateImageOptions {
 	prompt: string;
+	negativePrompt?: string;
+	/** Aspect ratio such as "3:4", "1:1" or "16:9". Defaults to 3:4 for portraits. */
+	aspectRatio?: string;
+	/** Explicit pixel overrides (multiples of 8 recommended). */
+	width?: number;
+	height?: number;
+	seed?: number;
+	steps?: number;
+	cfg?: number;
+	/** CLIP skip as negative layer number (-2 = skip last layer, standard for anime SDXL). */
+	clipSkip?: number;
+	sampler?: string;
+	scheduler?: string;
+	/** Shared secret for a tunneled comfy-proxy.mjs (sent as X-Quill-Token). */
+	authToken?: string;
 	signal?: AbortSignal;
+}
+
+/**
+ * 6 GB VRAM-friendly SDXL dimensions (multiples of 64, ~0.7-0.8 MP) keyed by
+ * aspect ratio. Keeps panels sharp without exhausting an RTX 3050 6 GB.
+ */
+export const ASPECT_RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
+	'3:4': { width: 768, height: 1024 },
+	'2:3': { width: 704, height: 1056 },
+	'1:1': { width: 896, height: 896 },
+	'4:3': { width: 1024, height: 768 },
+	'3:2': { width: 1056, height: 704 },
+	'16:9': { width: 1024, height: 576 }
+};
+
+export const DEFAULT_NEGATIVE_PROMPT =
+	'worst quality, low quality, worst detail, sketch, censor, bad anatomy, extra limbs, blurry, watermark, signature, logo, text, speech bubble, lettering, multiple panels, border, cropped';
+
+export function getImageDimensions(opts: {
+	aspectRatio?: string;
+	width?: number;
+	height?: number;
+}): { width: number; height: number } {
+	if (opts.width && opts.height) return { width: opts.width, height: opts.height };
+	const dims = ASPECT_RATIO_DIMENSIONS[opts.aspectRatio || '3:4'] ?? ASPECT_RATIO_DIMENSIONS['3:4'];
+	return { ...dims };
 }
 
 /**
  * Generate an image as a base64 PNG string.
  * Dispatches to the configured image provider (NIM or ComfyUI).
  */
-export async function generateImage({ prompt, signal }: GenerateImageOptions): Promise<string> {
+export async function generateImage(options: GenerateImageOptions): Promise<string> {
 	const config = await getConfig();
 	const entry = getImageEntry(config);
 	if (!entry) {
@@ -55,19 +96,26 @@ export async function generateImage({ prompt, signal }: GenerateImageOptions): P
 
 	if (entry.provider === 'nim') {
 		return generateNimImage(
-			prompt,
+			options.prompt,
 			entry.model || 'black-forest-labs/flux.1-dev',
 			entry.apiKey,
-			signal
+			options.signal
 		);
 	}
 
 	if (entry.provider === 'comfyui') {
+		const effective: GenerateImageOptions = {
+			steps: config.comfySteps ?? 25,
+			cfg: config.comfyCfg ?? 7,
+			clipSkip: config.comfyClipSkip ?? -2,
+			negativePrompt: config.negativePrompt || undefined,
+			...options
+		};
 		return generateComfyImage(
-			prompt,
+			effective,
 			entry.model || '',
 			entry.host || 'http://localhost:8188',
-			signal
+			entry.apiKey
 		);
 	}
 
@@ -108,16 +156,130 @@ async function generateNimImage(
 
 // ── ComfyUI ───────────────────────────────
 
-function buildComfyWorkflow(prompt: string, model: string) {
+const COMFY_BRIDGE_PORT = '8189';
+const comfyRouteCache = new Map<string, string>();
+
+function normalizeComfyHost(baseUrl: string): string {
+	return (baseUrl || 'http://localhost:8188').replace(/\/+$/, '');
+}
+
+function isLoopbackHost(hostname: string): boolean {
+	return (
+		hostname === 'localhost' ||
+		hostname === '127.0.0.1' ||
+		hostname === '::1' ||
+		hostname === '[::1]'
+	);
+}
+
+/**
+ * ComfyUI rejects cross-origin browser requests whose Host/Origin ports differ
+ * (and blocks cross-site fetches entirely). When talking to a direct localhost:8188
+ * address we transparently fall back to the optional local bridge on port 8189.
+ */
+function comfyCandidates(baseUrl: string): string[] {
+	const normalized = normalizeComfyHost(baseUrl);
+	const candidates = [normalized];
+	try {
+		const url = new URL(normalized);
+		if (isLoopbackHost(url.hostname) && url.port === '8188') {
+			const bridge = new URL(url);
+			bridge.port = COMFY_BRIDGE_PORT;
+			candidates.push(bridge.toString().replace(/\/+$/, ''));
+		}
+	} catch {
+		// Not a URL; use as-is.
+	}
+	return candidates;
+}
+
+async function comfyFetch(
+	baseUrl: string,
+	path: string,
+	init: RequestInit = {},
+	authToken?: string
+): Promise<{ response: Response; base: string }> {
+	const normalized = normalizeComfyHost(baseUrl);
+	const cached = comfyRouteCache.get(normalized);
+	const all = comfyCandidates(normalized);
+	const candidates = cached ? [cached, ...all.filter((c) => c !== cached)] : all;
+	const headers = new Headers(init.headers);
+	if (authToken) headers.set('X-Quill-Token', authToken);
+	let lastError: unknown = null;
+	let saw403 = false;
+
+	for (const base of candidates) {
+		try {
+			const response = await fetch(`${base}${path}`, { ...init, headers });
+			if (response.status === 403) {
+				saw403 = true;
+				continue;
+			}
+			comfyRouteCache.set(normalized, base);
+			return { response, base };
+		} catch (err) {
+			if ((err as Error)?.name === 'AbortError') throw err;
+			lastError = err;
+		}
+	}
+
+	if (saw403 || (candidates.length > 1 && lastError instanceof TypeError)) {
+		throw new Error(
+			'ComfyUI blocked the browser request (CORS/origin 403). Start the local bridge with `node comfy-proxy.mjs` (port 8189), set the ComfyUI host to http://localhost:8189, or launch ComfyUI with `--enable-cors-header "*"`.'
+		);
+	}
+	const detail = lastError instanceof Error ? lastError.message : '';
+	throw new Error(
+		`Cannot reach ComfyUI at ${normalized}${detail ? ` (${detail})` : ''}. Make sure ComfyUI is running.`
+	);
+}
+
+/** List checkpoint filenames installed in ComfyUI. */
+export async function discoverComfyCheckpoints(
+	baseUrl: string,
+	signal?: AbortSignal,
+	authToken?: string
+): Promise<string[]> {
+	if (!baseUrl) return [];
+	try {
+		const { response } = await comfyFetch(baseUrl, '/models/checkpoints', { signal }, authToken);
+		if (response.ok) {
+			const data = await response.json();
+			if (Array.isArray(data)) {
+				return data.filter((x): x is string => typeof x === 'string');
+			}
+		}
+	} catch (err) {
+		if ((err as Error)?.name === 'AbortError') throw err;
+		// Fall through to object_info below.
+	}
+
+	const { response } = await comfyFetch(
+		baseUrl,
+		'/object_info/CheckpointLoaderSimple',
+		{ signal },
+		authToken
+	);
+	if (!response.ok) {
+		throw new Error(`ComfyUI returned ${response.status} while listing checkpoints`);
+	}
+	const data = await response.json();
+	const choices = data?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0];
+	return Array.isArray(choices) ? choices.filter((x): x is string => typeof x === 'string') : [];
+}
+
+function buildComfyWorkflow(options: GenerateImageOptions, model: string) {
+	const { width, height } = getImageDimensions(options);
+	const clipNode = options.clipSkip && options.clipSkip < -1 ? '10' : '4';
 	return {
 		3: {
 			class_type: 'KSampler',
 			inputs: {
-				seed: Math.floor(Math.random() * 2 ** 32),
-				steps: 20,
-				cfg: 7.0,
-				sampler_name: 'euler',
-				scheduler: 'normal',
+				seed: options.seed ?? Math.floor(Math.random() * 2 ** 32),
+				steps: options.steps ?? 25,
+				cfg: options.cfg ?? 7.0,
+				sampler_name: options.sampler || 'euler',
+				scheduler: options.scheduler || 'normal',
 				denoise: 1.0,
 				model: ['4', 0],
 				positive: ['6', 0],
@@ -128,29 +290,29 @@ function buildComfyWorkflow(prompt: string, model: string) {
 		4: {
 			class_type: 'CheckpointLoaderSimple',
 			inputs: {
-				ckpt_name: model || 'sd_xl_base_1.0.safetensors'
+				ckpt_name: model
 			}
 		},
 		5: {
 			class_type: 'EmptyLatentImage',
 			inputs: {
-				width: 768,
-				height: 1024,
+				width,
+				height,
 				batch_size: 1
 			}
 		},
 		6: {
 			class_type: 'CLIPTextEncode',
 			inputs: {
-				text: prompt,
-				clip: ['4', 1]
+				text: options.prompt,
+				clip: [clipNode, clipNode === '10' ? 0 : 1]
 			}
 		},
 		7: {
 			class_type: 'CLIPTextEncode',
 			inputs: {
-				text: 'blurry, low quality, deformed, ugly, watermark, text',
-				clip: ['4', 1]
+				text: options.negativePrompt?.trim() || DEFAULT_NEGATIVE_PROMPT,
+				clip: [clipNode, clipNode === '10' ? 0 : 1]
 			}
 		},
 		8: {
@@ -166,59 +328,202 @@ function buildComfyWorkflow(prompt: string, model: string) {
 				filename_prefix: 'quill',
 				images: ['8', 0]
 			}
-		}
+		},
+		...(clipNode === '10'
+			? {
+					10: {
+						class_type: 'CLIPSetLastLayer',
+						inputs: {
+							clip: ['4', 1],
+							stop_at_clip_layer: options.clipSkip ?? -2
+						}
+					}
+				}
+			: {})
 	};
 }
 
+function formatComfySubmitError(status: number, body: string): string {
+	try {
+		const parsed = JSON.parse(body) as {
+			error?: { message?: string; details?: string };
+			node_errors?: Record<
+				string,
+				{
+					class_type?: string;
+					errors?: Array<{
+						message?: string;
+						details?: string;
+						extra_info?: {
+							received_value?: unknown;
+							input_name?: string;
+							input_config?: unknown;
+						};
+					}>;
+				}
+			>;
+		};
+		const parts: string[] = [];
+		if (parsed.error?.message) parts.push(parsed.error.message);
+		if (parsed.error?.details) parts.push(parsed.error.details);
+
+		for (const [nodeId, node] of Object.entries(parsed.node_errors ?? {})) {
+			for (const err of node.errors ?? []) {
+				const field = err.extra_info?.input_name;
+				const received = err.extra_info?.received_value;
+				let detail = err.details || err.message || 'validation failed';
+				if (field && received !== undefined) {
+					detail = `${field} = "${String(received)}": ${detail}`;
+				}
+				parts.push(`${node.class_type || `Node ${nodeId}`}: ${detail}`);
+
+				if (field === 'ckpt_name') {
+					const cfg = err.extra_info?.input_config;
+					const choices = Array.isArray(cfg) ? cfg[0] : undefined;
+					if (Array.isArray(choices)) {
+						parts.push(
+							choices.length
+								? `Available checkpoints: ${choices.join(', ')}`
+								: 'No checkpoints installed in ComfyUI — add a model to ComfyUI/models/checkpoints first.'
+						);
+					}
+				}
+			}
+		}
+		if (parts.length) return parts.join(' — ');
+	} catch {
+		// Not JSON; use raw body.
+	}
+	return body.trim() || `HTTP ${status}`;
+}
+
+function formatComfyHistoryError(status: unknown): string {
+	if (!status || typeof status !== 'object') return 'unknown error';
+	const messages: string[] = [];
+	const messagesList = (status as { messages?: unknown[][] }).messages ?? [];
+	for (const item of messagesList) {
+		if (Array.isArray(item) && item[0] === 'execution_error') {
+			const data = item[1] as
+				| { exception_message?: string; node_type?: string; node_id?: string }
+				| undefined;
+			if (data?.exception_message) {
+				messages.push(`${data.node_type ?? `node ${data.node_id ?? '?'}`}: ${data.exception_message.trim()}`);
+			}
+		}
+	}
+	return messages.join('; ') || 'unknown error';
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(new DOMException('Aborted', 'AbortError'));
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(new DOMException('Aborted', 'AbortError'));
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+}
+
 async function generateComfyImage(
-	prompt: string,
+	options: GenerateImageOptions,
 	model: string,
 	baseUrl: string,
-	signal?: AbortSignal
+	authToken?: string
 ): Promise<string> {
-	const host = baseUrl.replace(/\/+$/, '');
-	const workflow = buildComfyWorkflow(prompt, model);
+	const signal = options.signal;
+	const token = authToken || options.authToken;
+	if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-	const submitResp = await fetch(`${host}/prompt`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		signal,
-		body: JSON.stringify({ prompt: workflow })
-	});
+	let ckpt = model.trim();
+	if (!ckpt) {
+		let checkpoints: string[] = [];
+		try {
+			checkpoints = await discoverComfyCheckpoints(baseUrl, signal, token);
+		} catch (err) {
+			if ((err as Error)?.name === 'AbortError') throw err;
+		}
+		if (checkpoints.length === 0) {
+			throw new Error(
+				'No checkpoint selected for ComfyUI and none are installed. Add a model file to ComfyUI/models/checkpoints, then pick it in Settings → API Manager.'
+			);
+		}
+		ckpt = checkpoints[0];
+	}
+
+	const workflow = buildComfyWorkflow(options, ckpt);
+	const { response: submitResp } = await comfyFetch(
+		baseUrl,
+		'/prompt',
+		{
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			signal,
+			body: JSON.stringify({
+				prompt: workflow,
+				client_id: `quill-${Math.random().toString(36).slice(2)}`
+			})
+		},
+		token
+	);
 	if (!submitResp.ok) {
 		const text = await submitResp.text().catch(() => '');
-		throw new Error(`ComfyUI submit error (${submitResp.status}): ${text}`);
+		throw new Error(
+			`ComfyUI submit error (${submitResp.status}): ${formatComfySubmitError(submitResp.status, text)}`
+		);
 	}
-	const { prompt_id } = await submitResp.json();
-	if (!prompt_id) throw new Error('No prompt_id returned from ComfyUI');
+	const payload = await submitResp.json();
+	const promptId: string | undefined = payload.prompt_id;
+	if (!promptId) throw new Error('No prompt_id returned from ComfyUI');
 
 	const startTime = Date.now();
-	const timeout = 120000;
+	const timeout = 240_000;
 	while (Date.now() - startTime < timeout) {
-		if (signal?.aborted) throw new Error('Aborted');
-		await new Promise((r) => setTimeout(r, 1000));
+		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+		await sleep(1000, signal);
 
-		const historyResp = await fetch(`${host}/history/${prompt_id}`, { signal });
+		const { response: historyResp, base } = await comfyFetch(
+			baseUrl,
+			`/history/${promptId}`,
+			{ signal },
+			token
+		);
 		if (!historyResp.ok) continue;
 		const history = await historyResp.json();
-		const entry = history[prompt_id];
-		if (!entry || !entry.outputs) continue;
+		const entry = history[promptId];
+		if (!entry) continue;
+
+		if (entry.status?.status_str === 'error') {
+			throw new Error(`ComfyUI execution failed: ${formatComfyHistoryError(entry.status)}`);
+		}
+		if (!entry.outputs) continue;
 
 		for (const nodeId of Object.keys(entry.outputs)) {
 			const nodeOutput = entry.outputs[nodeId];
 			if (nodeOutput.images && nodeOutput.images.length > 0) {
 				const img = nodeOutput.images[0];
-				const imgResp = await fetch(
-					`${host}/view?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder || '')}&type=${encodeURIComponent(img.type || 'output')}`,
-					{ signal }
+				const { response: imgResp } = await comfyFetch(
+					base,
+					`/view?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder || '')}&type=${encodeURIComponent(img.type || 'output')}`,
+					{ signal },
+					token
 				);
-				if (!imgResp.ok) throw new Error('Failed to fetch generated image');
+				if (!imgResp.ok) {
+					throw new Error(`Failed to fetch generated image (${imgResp.status})`);
+				}
 				const blob = await imgResp.blob();
 				return await blobToBase64(blob);
 			}
 		}
 	}
-	throw new Error('ComfyUI generation timed out (120s)');
+	throw new Error('ComfyUI generation timed out (240s)');
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

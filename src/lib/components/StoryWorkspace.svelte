@@ -51,6 +51,7 @@
 	let leftPanel = $state<LeftPanel>('cards');
 	let mobilePanel = $state<MobilePanel>('write');
 	let viewMode = $state<ViewMode>('write');
+	let comicDraftMessageId = $state<string | null>(null);
 
 	let instruction = $state('');
 
@@ -670,6 +671,11 @@
 		addToast('Visualization removed', 'info');
 	}
 
+	function handleMakeComic(message: Message) {
+		comicDraftMessageId = message.id;
+		viewMode = 'comics';
+	}
+
 	function handleExport() {
 		const text = messages
 			.filter((m) => m.role === 'assistant')
@@ -822,7 +828,10 @@
 			<SlidersHorizontal size={16} />
 		</button>
 		<button
-			onclick={() => (viewMode = viewMode === 'comics' ? 'write' : 'comics')}
+			onclick={() => {
+				comicDraftMessageId = null;
+				viewMode = viewMode === 'comics' ? 'write' : 'comics';
+			}}
 			class="p-1.5 rounded-lg transition-colors {viewMode === 'comics'
 				? 'text-primary bg-primary/10'
 				: 'text-muted-foreground hover:text-foreground hover:bg-white/6'}"
@@ -865,7 +874,14 @@
 	{/if}
 
 	{#if viewMode === 'comics'}
-		<ComicView {story} onclose={() => (viewMode = 'write')} />
+		<ComicView
+			{story}
+			initialSceneId={comicDraftMessageId}
+			onclose={() => {
+				comicDraftMessageId = null;
+				viewMode = 'write';
+			}}
+		/>
 	{:else}
 		<div class="hidden md:flex flex-1 min-h-0">
 			<div class="w-72 shrink-0 border-r border-border flex flex-col bg-sidebar">
@@ -925,6 +941,7 @@
 					onbranch={handleBranch}
 					onvisualize={handleVisualize}
 					onremovevisualization={handleRemoveVisualization}
+					oncomic={handleMakeComic}
 					{visualizingId}
 				/>
 			</div>
@@ -954,6 +971,7 @@
 						onbranch={handleBranch}
 						onvisualize={handleVisualize}
 						onremovevisualization={handleRemoveVisualization}
+						oncomic={handleMakeComic}
 						{visualizingId}
 					/>
 				{:else if mobilePanel === 'cards'}

@@ -219,6 +219,11 @@ export interface AppConfig {
 	sanitizeEnabled: boolean;
 	uncensorRewrite: boolean;
 	artStyle?: string;
+	/** ComfyUI sampler defaults (tunable per installed checkpoint). */
+	comfySteps?: number;
+	comfyCfg?: number;
+	comfyClipSkip?: number;
+	negativePrompt?: string;
 	[key: string]: unknown;
 }
 
@@ -231,7 +236,11 @@ const DEFAULT_CONFIG: AppConfig = {
 	recentModels: ['dolphin-llama3'],
 	sanitizeEnabled: true,
 	uncensorRewrite: false,
-	artStyle: ''
+	artStyle: '',
+	comfySteps: 25,
+	comfyCfg: 7,
+	comfyClipSkip: -2,
+	negativePrompt: ''
 };
 
 export async function getConfig(): Promise<AppConfig> {
@@ -321,8 +330,12 @@ export interface ComicPanel {
 	id: string;
 	sceneDescription: string;
 	dialogue: string;
+	/** Optional narration caption, rendered above the panel. */
+	caption?: string;
+	/** Visual prompt for this panel. Combined with art style + character prompts at render time. */
 	prompt: string;
 	imageBase64: string;
+	/** Aspect ratio string, e.g. "3:4", "1:1", "16:9". */
 	aspectRatio: string;
 	characterIds: string[];
 	order: number;
