@@ -92,7 +92,7 @@ export function startHeartbeat() {
 					const isLocal =
 						entry.provider === 'lmstudio' ||
 						entry.provider === 'ollama';
-					const url = isLocal ? `${baseUrl}/v1/models` : baseUrl;
+					const url = isLocal ? `${baseUrl}/v1/models` : `${baseUrl}/models`;
 					const headers: Record<string, string> = {};
 					if (cfg.apiKey) {
 						headers['Authorization'] = `Bearer ${cfg.apiKey}`;

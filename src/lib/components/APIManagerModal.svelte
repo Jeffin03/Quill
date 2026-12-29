@@ -238,7 +238,10 @@
 					parsed.hostname === '127.0.0.1' ||
 					parsed.hostname === '[::1]' ||
 					parsed.hostname === '::1';
-				if (!loopback) return { host: url.replace(/\/+$/, ''), port: '' };
+				if (!loopback) {
+					parsed.port = '';
+					return { host: parsed.toString().replace(/\/+$/, ''), port: '' };
+				}
 				return { host: parsed.hostname, port: parsed.port || '8188' };
 			} catch {
 				// Fall through to simple host:port parsing.
@@ -250,7 +253,20 @@
 
 	function resolveLocalHost(h: string, p: string, providerId?: string): string {
 		const trimmed = h.trim();
-		if (/^https?:\/\//i.test(trimmed)) return trimmed.replace(/\/+$/, '');
+		if (/^https?:\/\//i.test(trimmed)) {
+			try {
+				const url = new URL(trimmed);
+				const loopback =
+					url.hostname === 'localhost' ||
+					url.hostname === '127.0.0.1' ||
+					url.hostname === '[::1]';
+				// Tunnel URLs map straight to the local bridge — never append a port.
+				if (!loopback) url.port = '';
+				return url.toString().replace(/\/+$/, '');
+			} catch {
+				return trimmed.replace(/\/+$/, '');
+			}
+		}
 		return `http://${trimmed || 'localhost'}:${p || LOCAL_DEFAULT_PORT[providerId || ''] || ''}`;
 	}
 
