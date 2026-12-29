@@ -560,9 +560,9 @@
 
 				{#if sceneContentMode === 'explicit'}
 					<p class="text-[11px] text-amber-300/80 leading-relaxed -mt-2">
-						Explicit prompts are passed directly to your local ComfyUI model without filtering.
-						Script planning uses the “Prompts &amp; Comic Script” route — for refused scenes, point
-						that route at a local uncensored model in Settings → API Manager.
+						Explicit prompts are passed directly to your ComfyUI model without filtering. Script
+						planning uses whichever text model is routed for “Prompts &amp; Comic Script” (OpenRouter,
+						LM Studio, Ollama, etc.) — change it in Settings → API Manager if one model refuses.
 					</p>
 				{/if}
 

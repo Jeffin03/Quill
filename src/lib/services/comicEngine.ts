@@ -47,7 +47,7 @@ export interface PlannedPanel {
 }
 
 const REFUSAL_MESSAGE =
-	'The comic planning model refused this scene. Route "Prompts & Comic Script" in Settings → API Manager to a local uncensored model (LM Studio / Ollama), or enable "Sanitize request". You can also add panels manually and generate their images directly with ComfyUI.';
+	'The comic planning model refused this scene. Try another model for "Prompts & Comic Script" in Settings → API Manager, toggle "Sanitize request", or add panels manually and generate their images directly with ComfyUI.';
 
 const CONTENT_GUIDANCE: Record<ComicContentMode, string> = {
 	faithful:

@@ -12,7 +12,7 @@ Based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - "Plan & illustrate" and sequential "Illustrate all" generation with progress and a Stop button; panels store captions and per-panel aspect ratios, and share character style prompts from context cards
 - `comfy-proxy.mjs` (`npm run comfy-proxy`) — local CORS bridge on port 8189 so the browser-installed PWA can talk to ComfyUI on 8188 despite ComfyUI's Host/Origin restrictions; Quill automatically falls back to it when a direct 8188 request is blocked. Supports optional `COMFY_BRIDGE_TOKEN` auth and full HTTPS tunnel URLs (Tailscale / Cloudflare Tunnel) for phone access.
 - ComfyUI checkpoint discovery in the API Manager, 6 GB VRAM-friendly aspect-ratio dimensions, CLIP skip node, editable sampler defaults (steps / CFG / clip skip / negative prompt), readable ComfyUI validation/execution errors, and abortable 240s polling
-- Explicit comic scenes — image prompts go untouched to local ComfyUI; scene planning reuses the sanitize/local-uncensored-fallback pipeline when routed to a gated model
+- Explicit comic scenes — image prompts go untouched to local ComfyUI; scene planning uses whichever text model is routed for "Prompts & Comic Script" (OpenRouter or local) with optional local fallback only on refusal
 
 ### Changed
 

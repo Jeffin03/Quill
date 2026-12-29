@@ -76,7 +76,7 @@ Your phone cannot reach `localhost`, and an HTTPS PWA cannot call plain `http://
 
 Restart the bridge whenever you change `COMFY_BRIDGE_TOKEN`.
 
-For explicit panels, image prompts are sent straight to your local ComfyUI model without filtering. For *script planning* (breaking a scene into panels), route **Prompts & Comic Script** in the API Manager to a local uncensored text model (LM Studio / Ollama). If a gated model refuses, Quill automatically falls back to a configured local model.
+For explicit panels, image prompts are sent straight to your local ComfyUI model without filtering. *Script planning* (breaking a scene into panels) uses whichever text model is routed for **Prompts & Comic Script** — OpenRouter, LM Studio, Ollama, etc.; there is no local-only requirement. If the chosen model refuses, Quill falls back to a configured local text model when one is available.
 
 ## Build
 
