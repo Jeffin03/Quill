@@ -23,6 +23,10 @@ const COMFY_URL = process.env.COMFY_URL || 'http://127.0.0.1:8188';
 const PORT = Number(process.env.PORT || 8189);
 const HOST = process.env.HOST || undefined; // undefined = all interfaces (IPv4 + IPv6 loopback)
 const TOKEN = process.env.COMFY_BRIDGE_TOKEN || '';
+const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '')
+	.split(',')
+	.map((h) => h.trim().toLowerCase())
+	.filter(Boolean);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 const upstreamBase = COMFY_URL.replace(/\/+$/, '');
@@ -38,21 +42,24 @@ function corsHeaders(req) {
 	};
 }
 
-function isLoopbackRequest(req) {
+function isAllowedHost(req) {
 	if (HOST && HOST !== '127.0.0.1' && HOST !== 'localhost' && HOST !== '::') return true;
 	const hostHeader = (req.headers.host || '').toLowerCase();
 	const hostname = hostHeader.startsWith('[')
 		? hostHeader.split(']')[0] + ']'
 		: hostHeader.split(':')[0];
-	return LOOPBACK_HOSTS.has(hostname);
+	if (LOOPBACK_HOSTS.has(hostname)) return true;
+	// Tailscale Serve / Funnel and Cloudflare Quick Tunnels forward their own Host.
+	if (hostname.endsWith('.ts.net') || hostname.endsWith('.trycloudflare.com')) return true;
+	return ALLOWED_HOSTS.includes('*') || ALLOWED_HOSTS.includes(hostname);
 }
 
 const server = http.createServer(async (req, res) => {
 	const cors = corsHeaders(req);
 
-	if (!isLoopbackRequest(req)) {
+	if (!isAllowedHost(req)) {
 		res.writeHead(403, { ...cors, 'Content-Type': 'text/plain' });
-		res.end('Forbidden: bridge only accepts loopback Host headers');
+		res.end('Forbidden: host not allowed by comfy-proxy (set ALLOWED_HOSTS to override)');
 		return;
 	}
 
