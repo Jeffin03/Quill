@@ -514,7 +514,7 @@ async function _chat(
 	}
 
 	const controller = new AbortController();
-	const timeoutId = setTimeout(() => controller.abort(), 60000);
+	const timeoutId = setTimeout(() => controller.abort(), 120000);
 
 	try {
 		const response = await fetch(url, {
@@ -533,7 +533,21 @@ async function _chat(
 
 		const data = await response.json();
 		if (data.error) throw new Error(formatStreamError(data.error));
-		return data.choices?.[0]?.message?.content || '';
+		const choice = data.choices?.[0];
+		const message = choice?.message;
+		const content = typeof message?.content === 'string' ? message.content : '';
+		const reasoning =
+			message?.reasoning || message?.reasoning_content || message?.reasoning_details;
+		const reasoningTokens = data.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+
+		if (!content.trim() && (reasoning || reasoningTokens > 0 || choice?.finish_reason === 'length')) {
+			throw new Error(
+				reasoning || reasoningTokens > 0
+					? 'Model returned reasoning but no text — it spent the entire output budget on hidden reasoning. Raise Max Tokens in Settings → API Manager, lower reasoning effort, or choose a non-reasoning model.'
+					: 'Model hit the output token limit before returning any text. Raise Max Tokens in Settings → API Manager or choose a different model.'
+			);
+		}
+		return content;
 	} catch (err) {
 		clearTimeout(timeoutId);
 		throw err;

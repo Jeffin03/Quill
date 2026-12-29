@@ -121,29 +121,50 @@ async function requestPlan(
 	);
 
 	const options: llm.ChatOptions = {
-		maxTokens: Math.min(4096, 900 + count * 500),
+		maxTokens: Math.min(8192, 1800 + count * 900),
 		temperature: 0.7,
-		...(entry.provider === 'openrouter' ? { reasoning: { effort: 'low' as const } } : {})
+		// Cap hidden reasoning so reasoning models leave room for the JSON answer.
+		...(entry.provider === 'openrouter'
+			? { reasoning: { effort: 'low' as const, max_tokens: 512 } }
+			: {})
 	};
 
 	const shouldSanitize =
 		sanitize.isGatedProvider(entry.provider) && config.sanitizeEnabled !== false;
 
-	let content: string;
-	if (shouldSanitize) {
-		sanitize.reset();
-		content = await llm.chatWithEntry(entry, sanitize.sanitizeMessages(messages), options);
-		if (sanitize.isGuardrailRefusal(content)) {
-			if (!localFallback) throw new Error(REFUSAL_MESSAGE);
-			content = await llm.chatWithEntry(localFallback, messages, options);
+	const attempt = async (opts: llm.ChatOptions): Promise<string> => {
+		if (shouldSanitize) {
+			sanitize.reset();
+			let text = await llm.chatWithEntry(entry, sanitize.sanitizeMessages(messages), opts);
+			if (sanitize.isGuardrailRefusal(text)) {
+				if (!localFallback) throw new Error(REFUSAL_MESSAGE);
+				text = await llm.chatWithEntry(localFallback, messages, opts);
+			}
+			return sanitize.restoreText(sanitize.stripReasoningLeak(text));
 		}
-		content = sanitize.restoreText(sanitize.stripReasoningLeak(content));
-	} else {
-		content = await llm.chatWithEntry(entry, messages, options);
-		content = sanitize.stripReasoningLeak(content);
-		if (sanitize.isGuardrailRefusal(content)) {
+		let text = sanitize.stripReasoningLeak(await llm.chatWithEntry(entry, messages, opts));
+		if (sanitize.isGuardrailRefusal(text)) {
 			if (!localFallback) throw new Error(REFUSAL_MESSAGE);
-			content = await llm.chatWithEntry(localFallback, messages, options);
+			text = await llm.chatWithEntry(localFallback, messages, opts);
+		}
+		return text;
+	};
+
+	let content: string;
+	try {
+		content = await attempt(options);
+	} catch (err) {
+		const msg = (err as Error).message || '';
+		// If a reasoning model still consumed the whole budget, retry once with
+		// reasoning disabled and a larger output allowance.
+		if (entry.provider === 'openrouter' && /reasoning|token limit|output budget/i.test(msg)) {
+			content = await attempt({
+				...options,
+				maxTokens: Math.min(8192, (options.maxTokens || 3000) * 2),
+				reasoning: { effort: 'none' }
+			});
+		} else {
+			throw err;
 		}
 	}
 
@@ -159,6 +180,11 @@ function sliceBetween(text: string, open: string, close: string): string {
 }
 
 function extractJson(raw: string): unknown {
+	if (!raw?.trim()) {
+		throw new Error(
+			'The planning model returned no text (it likely spent its output budget on reasoning). Raise Max Tokens in Settings → API Manager or try a different model.'
+		);
+	}
 	const cleaned = raw
 		.replace(/```(?:json)?\s*/gi, '')
 		.replace(/```/g, '')
