@@ -196,7 +196,9 @@ export function buildLayoutNotes(layout: PageLayout | undefined, count: number):
 	return `PAGE LAYOUT: one comic page composed of ${count} sub-panels in a "${layout.label}" arrangement (${layout.description}).
 - Choose "layout": "${layout.id}".
 - Fit each sub-panel's shot to its cell: wide/hero cells carry establishing or two-shot framing; tall narrow cells carry vertical figure shots; small cells carry reactions or deliberate detail inserts.
-- Each sub-panel must show a distinct beat of the SAME continuous scene, with consistent character appearance and pose continuity from one sub-panel to the next.
+- Causality test (story first, pictures second): every cut must answer "and BECAUSE of that…", never "and then, somewhere else…". Beats that could be reordered without breaking the scene are a montage, not a comic page.
+- Verbatim continuity glue: repeat the exact visual description of each appearing character, their clothing, the lighting direction, and key setting details verbatim in EVERY sub-panel's "prompt", so identity and atmosphere never drift between cells.
+- Each sub-panel must show a distinct beat of the SAME continuous scene, matching the prior sub-panel's exit pose and position.
 - In every sub-panel's "composition", state what is actually inside the frame (who is foreground/background, left/right, full body vs waist-up, background elements). In "mustShow", list the concrete elements that must be visible. The image prompt must obey this framing — do NOT collapse a beat into a random extreme close-up of an eye or isolated detail unless that sub-panel is explicitly a detail insert.`;
 }
 
