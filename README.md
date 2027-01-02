@@ -10,7 +10,7 @@ An AI-powered fanfic co-writing studio. You direct the story, the AI writes the 
 - **Comic creation** — vertical scroll panel grid with captions, speech bubbles, per-panel aspect ratios, and image generation
 - **Scene → comic panels** — pick a story passage (or paste a scene) and break it into a few ordered sub-panels with dialogue, captions and visual prompts; compose them into a manhwa-style **page layout** (hero + two, 2×2 grid, tall-left asymmetric, triptych, webtoon flow, etc.) or standalone vertical panels. Includes a manhwa / manga / western comic director layer with explicit shot/composition anchors to prevent random crops, and supports explicit scenes end-to-end
 - **Character reference images** — reference images on character cards are sent to vision-capable planning models and feed the visual style prompt injected into every panel
-- **Scene visualization** — generate images for any passage using NIM or ComfyUI
+- **Scene visualization** — generate images for any passage using NVIDIA NIM or ComfyUI
 - **Content sanitization** — gated API support with uncensored rewrite pipeline
 - **PWA** — installable, offline-capable
 
@@ -35,16 +35,27 @@ Quill needs an OpenAI-compatible API. Options:
 
 2. **Cloud** — Add an OpenRouter or NVIDIA NIM connection in Settings → API Manager.
 
-## ComfyUI Setup (Comic Panels)
+## Local CORS Bridge (ComfyUI + NVIDIA NIM)
 
-Quill talks to ComfyUI directly from your browser. ComfyUI's default server rejects requests from other ports/origins, so a tiny CORS bridge is included:
+Quill talks to image providers directly from your browser. ComfyUI rejects cross-origin requests by default, and NVIDIA's hosted NIM API sends no CORS headers at all, so a tiny local bridge is included:
 
 ```bash
 node comfy-proxy.mjs
 # or: npm run comfy-proxy
 ```
 
-This listens on `http://localhost:8189` and forwards to ComfyUI on `http://127.0.0.1:8188` (override with `COMFY_URL` / `PORT` / `HOST`). Then in **Settings → API Manager → Add → ComfyUI**, set Host `localhost`, Port `8189`, and pick one of your installed checkpoints. If you already launched ComfyUI with `--enable-cors-header "*"`, you can use port `8188` directly; Quill also tries the bridge automatically when a direct `localhost:8188` request is blocked.
+This listens on `http://localhost:8189` and proxies:
+
+- `/…` → ComfyUI on `http://127.0.0.1:8188` (override with `COMFY_URL`)
+- `/nim/…` → NVIDIA NIM on `https://ai.api.nvidia.com/v1` (override with `NIM_URL`)
+
+Other options: `PORT`, `HOST`, `ALLOWED_HOSTS`, and `COMFY_BRIDGE_TOKEN`.
+
+**ComfyUI:** in **Settings → API Manager → Add → ComfyUI**, set Host `localhost`, Port `8189`, and pick one of your installed checkpoints. If you already launched ComfyUI with `--enable-cors-header "*"`, you can use port `8188` directly; Quill also tries the bridge automatically when a direct `localhost:8188` request is blocked.
+
+**NVIDIA NIM:** in **Settings → API Manager → Add → NVIDIA NIM**, paste your `nvapi-…` key and choose a current image model (e.g. `black-forest-labs/flux-3-image-klein` or `black-forest-labs/flux.2-klein-4b`). Quill automatically retries through `http://localhost:8189/nim` when the direct browser request is blocked by CORS. Leave **Bridge URL** blank for local use on the same machine, or set it to a tunnel URL for phone/PWA access. The retired `flux.1-dev` / `flux.1-schnell` endpoints are mapped to the current default model.
+
+## ComfyUI Setup (Comic Panels)
 
 You need at least one checkpoint in ComfyUI's `models/checkpoints` folder. Checkpoint discovery will list what's installed.
 

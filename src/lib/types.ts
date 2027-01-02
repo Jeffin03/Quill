@@ -73,6 +73,8 @@ export interface APIEntry {
 	provider: 'lmstudio' | 'ollama' | 'openrouter' | 'nim' | 'comfyui' | 'custom';
 	host: string;
 	apiKey?: string;
+	/** Optional shared secret for a tunneled local bridge (sent as X-Quill-Token). */
+	bridgeToken?: string;
 	model: string;
 	label?: string;
 	/** Maximum input+output context reported by the provider, in tokens. */

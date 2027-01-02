@@ -1,25 +1,29 @@
 #!/usr/bin/env node
 /**
- * Quill — local ComfyUI browser bridge.
+ * Quill — local ComfyUI + NVIDIA NIM browser bridge.
  *
  * ComfyUI rejects cross-origin requests from the PWA (403 on Host/Origin port
- * mismatch, and cross-site requests are blocked entirely). This small proxy
- * forwards requests to ComfyUI server-side with CORS headers so Quill can
- * submit workflows, poll history, and fetch generated images from any origin.
+ * mismatch, and cross-site requests are blocked entirely), and NVIDIA's hosted
+ * NIM API returns no CORS headers at all. This small proxy forwards requests
+ * server-side with CORS headers so Quill can talk to either provider from any
+ * origin.
+ *
+ *   /...       -> ComfyUI (COMFY_URL, default http://127.0.0.1:8188)
+ *   /nim/...   -> NVIDIA NIM (NIM_URL, default https://ai.api.nvidia.com/v1)
  *
  * Usage:
  *   node comfy-proxy.mjs
  *   COMFY_URL=http://127.0.0.1:8188 PORT=8189 node comfy-proxy.mjs
  *
- * Then set the ComfyUI connection host in Quill to http://localhost:8189.
- * (Quill also falls back to this port automatically when a direct localhost:8188
- * connection returns 403.)
+ * Quill falls back to port 8189 automatically for both providers when the
+ * direct browser request is blocked.
  */
 
 import http from 'node:http';
 import { Readable } from 'node:stream';
 
 const COMFY_URL = process.env.COMFY_URL || 'http://127.0.0.1:8188';
+const NIM_URL = process.env.NIM_URL || 'https://ai.api.nvidia.com/v1';
 const PORT = Number(process.env.PORT || 8189);
 const HOST = process.env.HOST || undefined; // undefined = all interfaces (IPv4 + IPv6 loopback)
 const TOKEN = process.env.COMFY_BRIDGE_TOKEN || '';
@@ -30,6 +34,19 @@ const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '')
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 const upstreamBase = COMFY_URL.replace(/\/+$/, '');
+const nimUpstreamBase = NIM_URL.replace(/\/+$/, '');
+
+function resolveUpstream(urlPath) {
+	const path = urlPath || '/';
+	if (path === '/nim' || path.startsWith('/nim/') || path.startsWith('/nim?')) {
+		const rest = path.slice(4) || '/';
+		return {
+			label: 'NVIDIA NIM',
+			target: `${nimUpstreamBase}${rest.startsWith('/') ? rest : `/${rest}`}`
+		};
+	}
+	return { label: 'ComfyUI', target: `${upstreamBase}${path}` };
+}
 
 function corsHeaders(req) {
 	const requestedHeaders = req.headers['access-control-request-headers'];
@@ -80,7 +97,7 @@ const server = http.createServer(async (req, res) => {
 		}
 	}
 
-	const target = `${upstreamBase}${req.url || '/'}`;
+	const { target, label } = resolveUpstream(req.url || '/');
 	const headers = { ...req.headers };
 	delete headers.host;
 	delete headers.origin;
@@ -118,7 +135,10 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(502, { ...cors, 'Content-Type': 'application/json' });
 			res.end(
 				JSON.stringify({
-					error: `Could not reach ComfyUI at ${upstreamBase}. Is ComfyUI running?`,
+					error:
+						label === 'NVIDIA NIM'
+							? `Could not reach NVIDIA NIM at ${nimUpstreamBase}.`
+							: `Could not reach ComfyUI at ${upstreamBase}. Is ComfyUI running?`,
 					detail: err?.message || String(err)
 				})
 			);
@@ -133,6 +153,6 @@ server.listen(PORT, HOST, () => {
 	const bound = typeof address === 'object' && address ? address.address : HOST || 'localhost';
 	const shownHost = bound === '::' || bound === '0.0.0.0' ? 'localhost' : bound;
 	console.log(
-		`[comfy-proxy] http://${shownHost}:${PORT} -> ${upstreamBase}${TOKEN ? ' (token required)' : ''}`
+		`[comfy-proxy] http://${shownHost}:${PORT} -> ${upstreamBase} | /nim -> ${nimUpstreamBase}${TOKEN ? ' (token required)' : ''}`
 	);
 });

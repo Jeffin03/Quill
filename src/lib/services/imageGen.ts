@@ -10,13 +10,57 @@ import { getConfig, type AppConfig } from './db';
 import * as llm from './llm';
 
 export const NIM_MODELS: { id: string; name: string }[] = [
-	{ id: 'black-forest-labs/flux.1-dev', name: 'FLUX.1-Dev (Recommended)' },
-	{ id: 'black-forest-labs/flux.1-schnell', name: 'FLUX.1-Schnell (Fast)' },
-	{ id: 'stabilityai/stable-diffusion-3.5-large', name: 'Stable Diffusion 3.5 Large' },
-	{ id: 'qwen/qwen-image', name: 'Qwen-Image' }
+	{
+		id: 'black-forest-labs/flux-3-image-klein',
+		name: 'FLUX.3 Image Klein (Recommended)'
+	},
+	{ id: 'black-forest-labs/flux.2-klein-4b', name: 'FLUX.2 Klein 4B (Fast)' }
 ];
 
+const DEFAULT_NIM_MODEL = NIM_MODELS[0].id;
 const NIM_BASE = 'https://ai.api.nvidia.com/v1';
+const NIM_BRIDGE_PORT = '8189';
+
+/** Hosted endpoints that reached end-of-life or were removed from the NVIDIA API. */
+const RETIRED_NIM_MODELS = new Set([
+	'black-forest-labs/flux.1-dev',
+	'black-forest-labs/flux.1-schnell',
+	'black-forest-labs/flux.1-kontext-dev',
+	'stabilityai/stable-diffusion-3.5-large',
+	'qwen/qwen-image'
+]);
+
+// Hosted NIM image endpoints only accept these pixel dimensions.
+const NIM_ALLOWED_DIMENSIONS = [768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344];
+
+export const NIM_ASPECT_RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
+	'3:4': { width: 896, height: 1152 },
+	'2:3': { width: 832, height: 1216 },
+	'1:1': { width: 1024, height: 1024 },
+	'4:3': { width: 1152, height: 896 },
+	'3:2': { width: 1216, height: 832 },
+	'16:9': { width: 1344, height: 768 }
+};
+
+function snapNimDimension(value: number | undefined, fallback: number): number {
+	if (!value || !Number.isFinite(value)) return fallback;
+	return NIM_ALLOWED_DIMENSIONS.reduce((best, candidate) =>
+		Math.abs(candidate - value) < Math.abs(best - value) ? candidate : best
+	);
+}
+
+export function getNimImageDimensions(opts: {
+	aspectRatio?: string;
+	width?: number;
+	height?: number;
+}): { width: number; height: number } {
+	const ratio =
+		NIM_ASPECT_RATIO_DIMENSIONS[opts.aspectRatio || '3:4'] ?? NIM_ASPECT_RATIO_DIMENSIONS['3:4'];
+	return {
+		width: snapNimDimension(opts.width, ratio.width),
+		height: snapNimDimension(opts.height, ratio.height)
+	};
+}
 
 // ── Entry Resolution ─────────────────────
 
@@ -121,12 +165,14 @@ export async function generateImage(options: GenerateImageOptions): Promise<stri
 					})
 				].join('\n')
 			: options.prompt;
-		return generateNimImage(
-			prompt,
-			entry.model || 'black-forest-labs/flux.1-dev',
-			entry.apiKey,
-			options.signal
-		);
+		const requestedModel = entry.model?.trim() || DEFAULT_NIM_MODEL;
+		const model = RETIRED_NIM_MODELS.has(requestedModel) ? DEFAULT_NIM_MODEL : requestedModel;
+		if (model !== requestedModel) {
+			console.warn(
+				`[imageGen] NIM model "${requestedModel}" is retired; using "${model}" instead.`
+			);
+		}
+		return generateNimImage(prompt, model, entry, options);
 	}
 
 	if (entry.provider === 'comfyui') {
@@ -148,35 +194,118 @@ export async function generateImage(options: GenerateImageOptions): Promise<stri
 	throw new Error(`Unknown image provider: ${entry.provider}`);
 }
 
+interface NimCandidate {
+	url: string;
+	viaBridge: boolean;
+}
+
+function nimBridgeBase(host: string | undefined): string | null {
+	const trimmed = host?.trim().replace(/\/+$/, '');
+	if (!trimmed) return null;
+	return trimmed.endsWith('/nim') ? trimmed : `${trimmed}/nim`;
+}
+
+function buildNimCandidates(entry: APIEntry, model: string): NimCandidate[] {
+	const path = `/genai/${model}`;
+	const direct: NimCandidate = { url: `${NIM_BASE}${path}`, viaBridge: false };
+	const defaultBridge = `http://localhost:${NIM_BRIDGE_PORT}/nim${path}`;
+	const configured = nimBridgeBase(entry.host);
+	const candidates: NimCandidate[] = [];
+
+	if (configured) {
+		candidates.push({ url: `${configured}${path}`, viaBridge: true });
+	}
+	candidates.push(direct);
+	candidates.push({ url: defaultBridge, viaBridge: true });
+	return candidates;
+}
+
+/** Hosted FLUX.3 caps prompts at 2000 characters; FLUX.2 allows 10000. */
+function fitNimPrompt(prompt: string, model: string): string {
+	const limit = /flux-3/i.test(model) ? 2000 : 10000;
+	if (prompt.length <= limit) return prompt;
+	const clipped = prompt.slice(0, limit - 1);
+	const lastBreak = Math.max(
+		clipped.lastIndexOf('\n'),
+		clipped.lastIndexOf('. '),
+		clipped.lastIndexOf(' ')
+	);
+	return `${(lastBreak > limit * 0.5 ? clipped.slice(0, lastBreak) : clipped).trimEnd()}…`;
+}
+
 async function generateNimImage(
 	prompt: string,
 	model: string,
-	apiKey: string | undefined,
-	signal?: AbortSignal
+	entry: APIEntry,
+	options: GenerateImageOptions
 ): Promise<string> {
-	const response = await fetch(`${NIM_BASE}/genai/${model}`, {
-		method: 'POST',
-		headers: {
+	const { width, height } = getNimImageDimensions(options);
+	const payload: Record<string, unknown> = {
+		prompt: fitNimPrompt(prompt, model),
+		width,
+		height,
+		steps: options.steps ?? 4
+	};
+
+	let response: Response | null = null;
+	let lastError: unknown = null;
+	for (const candidate of buildNimCandidates(entry, model)) {
+		const headers: Record<string, string> = {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${apiKey}`
-		},
-		signal,
-		body: JSON.stringify({
-			prompt,
-			seed: Math.floor(Math.random() * 2 ** 32),
-			width: 1024,
-			height: 1024
-		})
-	});
+			Accept: 'application/json',
+			Authorization: `Bearer ${entry.apiKey}`
+		};
+		if (candidate.viaBridge && entry.bridgeToken) {
+			headers['X-Quill-Token'] = entry.bridgeToken;
+		}
+		try {
+			response = await fetch(candidate.url, {
+				method: 'POST',
+				headers,
+				signal: options.signal,
+				body: JSON.stringify(payload)
+			});
+			break;
+		} catch (err) {
+			if ((err as Error)?.name === 'AbortError') throw err;
+			lastError = err;
+		}
+	}
+
+	if (!response) {
+		const detail = lastError instanceof Error && lastError.message ? ` (${lastError.message})` : '';
+		throw new Error(
+			`NVIDIA NIM blocked the browser request (CORS/network error)${detail}. Start the local bridge with \`node comfy-proxy.mjs\` (port ${NIM_BRIDGE_PORT}) or set a Bridge URL in Settings → API Manager → NVIDIA NIM.`
+		);
+	}
 
 	if (!response.ok) {
 		const text = await response.text().catch(() => 'Unknown error');
+		if (response.status === 410) {
+			throw new Error(
+				`NVIDIA NIM model "${model}" is no longer available (HTTP 410). Choose a current model such as ${DEFAULT_NIM_MODEL}.`
+			);
+		}
 		throw new Error(`NIM API error (${response.status}): ${text}`);
 	}
 
-	const data = await response.json();
-	const b64 = data.artifacts?.[0]?.base64;
+	let data: { artifacts?: Array<{ base64?: string; finishReason?: string }> };
+	try {
+		data = await response.json();
+	} catch {
+		throw new Error('NVIDIA NIM returned an invalid response');
+	}
+
+	const artifact = data.artifacts?.[0];
+	const b64 = artifact?.base64;
 	if (!b64) throw new Error('No image returned from NIM');
+	if (artifact?.finishReason && artifact.finishReason !== 'SUCCESS') {
+		const reason =
+			artifact.finishReason === 'CONTENT_FILTERED'
+				? 'NVIDIA NIM rejected the prompt with its content filter (finishReason: CONTENT_FILTERED). Try rewording the prompt, pick another model, or use ComfyUI.'
+				: `NVIDIA NIM image generation failed (finishReason: ${artifact.finishReason})`;
+		throw new Error(reason);
+	}
 	return b64;
 }
 
@@ -325,7 +454,10 @@ function splitPromptChunks(text: string, maxWords = 55): string[] {
 			if (partWords > maxWords) {
 				flush();
 				for (let i = 0; i < partWords; i += maxWords) {
-					const slice = part.split(' ').slice(i, i + maxWords).join(' ');
+					const slice = part
+						.split(' ')
+						.slice(i, i + maxWords)
+						.join(' ');
 					if (slice) chunks.push(slice);
 				}
 				continue;
@@ -561,10 +693,11 @@ function formatComfyHistoryError(status: unknown): string {
 	for (const item of messagesList) {
 		if (Array.isArray(item) && item[0] === 'execution_error') {
 			const data = item[1] as
-				| { exception_message?: string; node_type?: string; node_id?: string }
-				| undefined;
+				{ exception_message?: string; node_type?: string; node_id?: string } | undefined;
 			if (data?.exception_message) {
-				messages.push(`${data.node_type ?? `node ${data.node_id ?? '?'}`}: ${data.exception_message.trim()}`);
+				messages.push(
+					`${data.node_type ?? `node ${data.node_id ?? '?'}`}: ${data.exception_message.trim()}`
+				);
 			}
 		}
 	}

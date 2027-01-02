@@ -32,6 +32,8 @@
 	let comfyClipSkip = $state(-2);
 	let negativePrompt = $state('');
 	let comfyPromptStyle = $state<'booru' | 'prose'>('booru');
+	let nimBridge = $state('');
+	let nimBridgeToken = $state('');
 
 	$effect(() => {
 		db.getConfig().then((cfg) => {
@@ -62,7 +64,7 @@
 			description: 'Cloud · Image · NVIDIA API',
 			host: 'cloud' as const,
 			color: '#76b900',
-			placeholder: 'e.g. black-forest-labs/flux.1-dev'
+			placeholder: 'e.g. black-forest-labs/flux-3-image-klein'
 		},
 		{
 			id: 'lmstudio',
@@ -288,6 +290,8 @@
 		entryCapabilities = { text: true };
 		assignments = { story: true, cards: true, prompts: false };
 		discoveredModels = [];
+		nimBridge = '';
+		nimBridgeToken = '';
 	}
 
 	function startEdit(entry: APIEntry) {
@@ -304,6 +308,8 @@
 		model = entry.model;
 		contextLength = entry.contextLength ?? '';
 		contextLengthDirty = false;
+		nimBridge = entry.provider === 'nim' ? entry.host || '' : '';
+		nimBridgeToken = entry.bridgeToken || '';
 
 		const routing = config?.featureRouting ?? {};
 		if (entryCapabilities.text) {
@@ -330,6 +336,8 @@
 		contextLengthDirty = false;
 		entryCapabilities = { text: true };
 		assignments = { story: true, cards: true, prompts: false };
+		nimBridge = '';
+		nimBridgeToken = '';
 	}
 
 	function handleQRScan(url: string) {
@@ -469,12 +477,17 @@
 		const entry: APIEntry = {
 			id: editingEntryId || uuid(),
 			provider: prov.id as APIEntry['provider'],
-			host: isLocal ? resolveLocalHost(host, port, prov.id) : '',
+			host: isLocal
+				? resolveLocalHost(host, port, prov.id)
+				: prov.id === 'nim'
+					? nimBridge.trim().replace(/\/+$/, '')
+					: '',
 			apiKey: isLocal
 				? prov.id === 'comfyui'
 					? apiKey || undefined
 					: undefined
 				: apiKey || undefined,
+			bridgeToken: prov.id === 'nim' ? nimBridgeToken.trim() || undefined : undefined,
 			model: trimmedModel,
 			label: label.trim() || prov.name,
 			contextLength: resolvedContextLength,
@@ -926,6 +939,41 @@
 										class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
 									/>
 								</div>
+								{#if selectedProvider === 'nim'}
+									<div>
+										<label for="nim-bridge" class="text-xs text-muted-foreground block mb-1.5">
+											Bridge URL (optional)
+										</label>
+										<input
+											id="nim-bridge"
+											bind:value={nimBridge}
+											placeholder="http://localhost:8189"
+											class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+										/>
+										<p class="text-[10px] text-muted-foreground/70 leading-relaxed mt-1.5">
+											NVIDIA NIM blocks direct browser requests (CORS). Run
+											<code class="text-[#d4a853]">node comfy-proxy.mjs</code> on port
+											<code class="text-[#d4a853]">8189</code>; Quill tries it automatically. For phone/PWA
+											access, paste an HTTPS tunnel URL here (e.g.
+											<code class="text-[#d4a853]">https://…ts.net</code>).
+										</p>
+									</div>
+									<div>
+										<label
+											for="nim-bridge-token"
+											class="text-xs text-muted-foreground block mb-1.5"
+										>
+											Bridge token (optional, required if <code>COMFY_BRIDGE_TOKEN</code> is set)
+										</label>
+										<input
+											id="nim-bridge-token"
+											type="password"
+											bind:value={nimBridgeToken}
+											placeholder="Leave blank unless you protected the bridge"
+											class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40"
+										/>
+									</div>
+								{/if}
 							{/if}
 						</div>
 					{:else if step === 2 && prov}
