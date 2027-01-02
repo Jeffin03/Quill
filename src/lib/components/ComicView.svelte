@@ -995,9 +995,7 @@
 				</div>
 			{/if}
 
-			<div
-				class="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
-			>
+			<div class="hover-reveal-actions absolute top-2 right-2 flex gap-1">
 				<button
 					onclick={() => openEditPanel(panel)}
 					title="Edit panel"

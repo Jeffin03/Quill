@@ -8,6 +8,18 @@
 	min-height: 100vh; /* fallback */
 }
 
+/* Action rows stay visible on touch devices; only hover-capable pointers
+   hide them until the parent group is hovered or focused. */
+.hover-reveal-actions {
+	opacity: 1;
+	transition: opacity 150ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+	.group:not(:hover):not(:focus-within) .hover-reveal-actions {
+		opacity: 0;
+	}
+}
+
 /* Smoother mobile scrolling */
 .scroll-smooth-touch {
 	-webkit-overflow-scrolling: touch;

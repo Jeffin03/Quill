@@ -177,51 +177,49 @@
 							</div>
 						{/if}
 
-						<div
-							class="mt-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
-						>
+						<div class="hover-reveal-actions mt-2 flex flex-wrap items-center gap-1">
 							<button
 								onclick={() => startEdit(message)}
 								title="Edit passage"
-								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/6 transition-colors text-xs"
+								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/6 transition-colors text-xs whitespace-nowrap"
 							>
 								<Pencil size={13} />
-								<span class="hidden sm:inline">Edit</span>
+								<span>Edit</span>
 							</button>
 							<button
 								onclick={() => onbranch(message)}
 								title="Branch from here — continue the story from this passage"
-								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/6 transition-colors text-xs"
+								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/6 transition-colors text-xs whitespace-nowrap"
 							>
 								<GitFork size={13} />
-								<span class="hidden sm:inline">Branch</span>
+								<span>Branch</span>
 							</button>
 							<button
 								onclick={() => onvisualize(message)}
 								disabled={visualizingId !== null}
 								title="Visualize this scene as an image"
-								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-[#d4a853] hover:bg-white/6 disabled:opacity-30 disabled:pointer-events-none transition-colors text-xs"
+								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-[#d4a853] hover:bg-white/6 disabled:opacity-30 disabled:pointer-events-none transition-colors text-xs whitespace-nowrap"
 							>
 								<ImagePlus size={13} />
-								<span class="hidden sm:inline">
+								<span>
 									{message.visualization ? 'Re-visualize' : 'Visualize'}
 								</span>
 							</button>
 							<button
 								onclick={() => oncomic(message)}
 								title="Adapt this passage into comic panels"
-								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-[#d4a853] hover:bg-white/6 transition-colors text-xs"
+								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-[#d4a853] hover:bg-white/6 transition-colors text-xs whitespace-nowrap"
 							>
 								<Clapperboard size={13} />
-								<span class="hidden sm:inline">Comic</span>
+								<span>Comic</span>
 							</button>
 							<button
 								onclick={() => ondelete(message)}
 								title="Manage this passage — delete or rewind"
-								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-red-400 hover:bg-red-400/8 transition-colors text-xs"
+								class="flex items-center gap-1 px-2 py-1 rounded-lg text-muted-foreground hover:text-red-400 hover:bg-red-400/8 transition-colors text-xs whitespace-nowrap"
 							>
 								<Trash2 size={13} />
-								<span class="hidden sm:inline">Delete</span>
+								<span>Delete</span>
 							</button>
 						</div>
 					</div>

@@ -57,7 +57,7 @@
 		class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity"
 	></div>
 
-	<div class="flex items-start justify-between gap-2 mb-3">
+	<div class="flex items-start justify-between gap-2 mb-3 pr-24">
 		<h3 class="text-foreground leading-snug line-clamp-2 pr-1 font-serif text-lg">
 			{story.title}
 		</h3>
@@ -86,9 +86,7 @@
 		</div>
 	</div>
 
-	<div
-		class="absolute top-3 right-3 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
-	>
+	<div class="hover-reveal-actions absolute top-3 right-3 flex gap-1">
 		<button
 			onclick={(e) => {
 				e.stopPropagation();
