@@ -34,11 +34,12 @@ const RETIRED_NIM_MODELS = new Set([
 const NIM_ALLOWED_DIMENSIONS = [768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344];
 
 export const NIM_ASPECT_RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
-	'3:4': { width: 896, height: 1152 },
-	'2:3': { width: 832, height: 1216 },
+	'3:4': { width: 960, height: 1280 },
+	'4:5': { width: 768, height: 960 },
+	'2:3': { width: 768, height: 1152 },
 	'1:1': { width: 1024, height: 1024 },
-	'4:3': { width: 1152, height: 896 },
-	'3:2': { width: 1216, height: 832 },
+	'4:3': { width: 1024, height: 768 },
+	'3:2': { width: 1152, height: 768 },
 	'16:9': { width: 1344, height: 768 }
 };
 
@@ -121,6 +122,7 @@ export interface ImagePromptRegion {
  */
 export const ASPECT_RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
 	'3:4': { width: 768, height: 1024 },
+	'4:5': { width: 768, height: 960 },
 	'2:3': { width: 704, height: 1056 },
 	'1:1': { width: 896, height: 896 },
 	'4:3': { width: 1024, height: 768 },

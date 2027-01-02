@@ -20,6 +20,7 @@ import {
 	buildImageCraftSuffix,
 	buildLayoutNotes,
 	DIRECTION_OPTIONS,
+	getLayoutCellAspectRatio,
 	getPageLayout,
 	layoutsForCount,
 	normalizeBooruTags,
@@ -34,6 +35,7 @@ export {
 	DIRECTION_OPTIONS,
 	PAGE_LAYOUTS,
 	layoutsForCount,
+	getLayoutCellAspectRatio,
 	getPageLayout,
 	antiCropNegative,
 	normalizeBooruTags,
@@ -43,7 +45,7 @@ export {
 
 export type ComicContentMode = 'faithful' | 'suggestive' | 'explicit';
 
-export const PANEL_ASPECT_RATIOS = ['3:4', '2:3', '1:1', '4:3', '3:2', '16:9'] as const;
+export const PANEL_ASPECT_RATIOS = ['3:4', '4:5', '2:3', '1:1', '4:3', '3:2', '16:9'] as const;
 
 export interface ComicCharacterRef {
 	id: string;
@@ -421,7 +423,8 @@ function normalizePlannedScene(
 		: (allowed[0] ?? 'single');
 
 	const characters = opts.characters ?? [];
-	const panels = parsed.slice(0, count).map((item: unknown) => {
+	const pageLayout = getPageLayout(layout);
+	const panels = parsed.slice(0, count).map((item: unknown, index: number) => {
 		const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
 		const sceneDescription = asString(
 			obj.sceneDescription ?? obj.description ?? obj.scene ?? obj.action
@@ -439,7 +442,10 @@ function normalizePlannedScene(
 		const prompt =
 			asString(obj.prompt ?? obj.imagePrompt ?? obj.visualPrompt ?? obj.image_prompt) ||
 			sceneDescription;
-		const aspectRatio = normalizeRatio(obj.aspectRatio ?? obj.ratio);
+		// Composed page cells dictate their own ratio; match the generated image to the cell.
+		const aspectRatio =
+			getLayoutCellAspectRatio(pageLayout, index) ??
+			normalizeRatio(obj.aspectRatio ?? obj.ratio);
 		const characterIds = resolveCharacterIds(
 			obj.characters ?? obj.characterIds ?? obj.character_names,
 			characters,

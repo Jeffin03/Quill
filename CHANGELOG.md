@@ -33,6 +33,7 @@ Based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Comic panel image fitting — generated images now match the aspect ratio of their composed manhwa page cell (including a new 4:5 ratio), the fixed-pixel asymmetric layout now scales responsively, and tapping/clicking any panel image opens a fullscreen uncropped viewer
 - NVIDIA NIM image generation CORS failure — extended `comfy-proxy.mjs` to proxy `/nim/*` to `https://ai.api.nvidia.com/v1`, and Quill now retries NIM requests through the local bridge when the direct browser fetch is blocked. Added optional Bridge URL/token fields for NVIDIA NIM, switched the model list to the current hosted FLUX endpoints after the 2026-12-06 `flux.1-dev` / `flux.1-schnell` shutdown, sent NIM-compatible aspect-ratio dimensions and payloads (no rejected `seed` field), and surfaced `CONTENT_FILTERED` / retired-model errors instead of displaying a black placeholder image
 - OpenRouter reasoning options — planner and character-design requests no longer send `effort` and `max_tokens` together (which OpenRouter rejects with HTTP 400), and transient 429/502/503/504 responses from shared free-model pools are retried with backoff
 - Free-vision character design extraction — generous output budgets and hidden-reasoning caps prevent free reasoning models from returning empty tag lines

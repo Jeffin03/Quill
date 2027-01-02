@@ -61,6 +61,7 @@
 	// Panel modal state
 	let showPanelModal = $state(false);
 	let editingPanel = $state<ComicPanel | null>(null);
+	let expandedPanel = $state<ComicPanel | null>(null);
 	let panelScene = $state('');
 	let panelCaption = $state('');
 	let panelShotType = $state('');
@@ -202,7 +203,7 @@
 		panelDialogue = panel.dialogue;
 		panelTags = (panel.tags ?? []).join(', ');
 		panelPrompt = panel.prompt;
-		panelAspect = panel.aspectRatio || '3:4';
+		panelAspect = getPanelAspectRatio(panel);
 		panelCharacterIds = [...(panel.characterIds ?? [])];
 		showPanelModal = true;
 	}
@@ -395,7 +396,7 @@
 			prompt: bundle.prompt,
 			regions: bundle.regions,
 			extraNegativePrompt: comicEngine.antiCropNegative(panel.shotType),
-			aspectRatio: panel.aspectRatio || '3:4',
+			aspectRatio: getPanelAspectRatio(panel),
 			signal
 		});
 		if (!imageBase64) throw new Error('No image returned from provider');
@@ -465,7 +466,29 @@
 		const [w, h] = ratio.split(':').map(Number);
 		return w > h;
 	}
+
+	/**
+	 * Ratio an image will be displayed at. Composed manhwa pages force each
+	 * cell's aspect ratio, so generation must match the cell instead of the
+	 * panel's original ratio.
+	 */
+	function getPanelAspectRatio(panel: ComicPanel): string {
+		for (const page of comic?.pages ?? []) {
+			const idx = page.panelIds.indexOf(panel.id);
+			if (idx === -1) continue;
+			const layout = comicEngine.getPageLayout(page.layout);
+			const ratio = comicEngine.getLayoutCellAspectRatio(layout, idx);
+			if (ratio) return ratio;
+		}
+		return panel.aspectRatio || '3:4';
+	}
 </script>
+
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape') expandedPanel = null;
+	}}
+/>
 
 {#if showNewComicModal}
 	<div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -925,6 +948,37 @@
 	</div>
 {/if}
 
+{#if expandedPanel}
+	<div class="fixed inset-0 z-[60] flex flex-col bg-black/95">
+		<button
+			type="button"
+			aria-label="Close"
+			class="absolute inset-0 cursor-zoom-out"
+			onclick={() => (expandedPanel = null)}
+		></button>
+		<div class="relative z-10 flex items-center justify-between px-4 py-3 bg-black/60 shrink-0">
+			<span class="text-xs uppercase tracking-widest text-white/70">
+				{expandedPanel.shotType || 'Panel image'}
+			</span>
+			<button
+				type="button"
+				onclick={() => (expandedPanel = null)}
+				class="p-1.5 rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition-colors"
+				aria-label="Close full image"
+			>
+				<X size={18} />
+			</button>
+		</div>
+		<div class="relative z-10 flex-1 min-h-0 flex items-center justify-center p-3 pointer-events-none">
+			<img
+				src="data:image/png;base64,{expandedPanel.imageBase64}"
+				alt={expandedPanel.sceneDescription || 'Panel image'}
+				class="max-w-full max-h-full object-contain rounded-lg shadow-2xl pointer-events-auto"
+			/>
+		</div>
+	</div>
+{/if}
+
 {#snippet panelTile(
 	panel: ComicPanel,
 	i: number,
@@ -944,11 +998,19 @@
 			style={cellAspect || fixedRow ? '' : `aspect-ratio: ${ratio.replace(':', ' / ')};`}
 		>
 			{#if panel.imageBase64}
-				<img
-					src="data:image/png;base64,{panel.imageBase64}"
-					alt="Panel {i + 1}"
-					class="w-full h-full object-cover"
-				/>
+				<button
+					type="button"
+					onclick={() => (expandedPanel = panel)}
+					title="View full image"
+					aria-label="View panel {i + 1} full size"
+					class="block w-full h-full cursor-zoom-in"
+				>
+					<img
+						src="data:image/png;base64,{panel.imageBase64}"
+						alt="Panel {i + 1}"
+						class="w-full h-full object-cover"
+					/>
+				</button>
 			{:else}
 				<div class="w-full h-full flex items-center justify-center p-4 text-center">
 					{#if generatingPanelId === panel.id}

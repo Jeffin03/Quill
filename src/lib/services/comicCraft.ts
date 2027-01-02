@@ -89,9 +89,9 @@ export const PAGE_LAYOUTS: PageLayout[] = [
 		description: 'one tall full-height sub-panel on the left, two stacked sub-panels on the right',
 		minPanels: 3,
 		maxPanels: 3,
-		gridClass: 'grid grid-cols-[1.1fr_0.9fr] auto-rows-[190px] gap-1.5',
+		gridClass: 'grid grid-cols-[1.1fr_0.9fr] gap-1.5',
 		panelClasses: ['row-span-2', '', ''],
-		fixedRowHeight: true
+		cellAspectClasses: ['aspect-[4/5]', 'aspect-[4/3]', 'aspect-[4/3]']
 	},
 	{
 		id: 'triptych',
@@ -148,6 +148,20 @@ export function layoutsForCount(count: number): PageLayout[] {
 
 export function getPageLayout(id?: string): PageLayout | undefined {
 	return PAGE_LAYOUTS.find((l) => l.id === id);
+}
+
+/**
+ * Display aspect ratio (e.g. "4:5") of a cell in a composed page layout.
+ * Returns undefined when the layout lets the panel decide its own ratio.
+ */
+export function getLayoutCellAspectRatio(
+	layout: PageLayout | undefined,
+	index: number
+): string | undefined {
+	const cls = layout?.cellAspectClasses?.[index];
+	if (!cls) return undefined;
+	const match = /aspect-\[(\d+)\/(\d+)\]/.exec(cls);
+	return match ? `${match[1]}:${match[2]}` : undefined;
 }
 
 const MANHWA_CRAFT = `DIRECTOR'S CRAFT — KOREAN MANHWA / WEBTOON:
