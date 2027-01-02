@@ -297,14 +297,19 @@ async function generateNimImage(
 	}
 
 	const artifact = data.artifacts?.[0];
-	const b64 = artifact?.base64;
-	if (!b64) throw new Error('No image returned from NIM');
-	if (artifact?.finishReason && artifact.finishReason !== 'SUCCESS') {
+	const finishReason = artifact?.finishReason;
+	if (finishReason && finishReason !== 'SUCCESS') {
 		const reason =
-			artifact.finishReason === 'CONTENT_FILTERED'
-				? 'NVIDIA NIM rejected the prompt with its content filter (finishReason: CONTENT_FILTERED). Try rewording the prompt, pick another model, or use ComfyUI.'
-				: `NVIDIA NIM image generation failed (finishReason: ${artifact.finishReason})`;
+			finishReason === 'CONTENT_FILTERED'
+				? 'NVIDIA NIM rejected the prompt with its content filter (finishReason: CONTENT_FILTERED). This hosted API filters romantic/NSFW prompts; try rewording, pick another model, or use ComfyUI for unfiltered scenes.'
+				: `NVIDIA NIM image generation failed (finishReason: ${finishReason})`;
 		throw new Error(reason);
+	}
+	const b64 = artifact?.base64;
+	if (!b64) {
+		throw new Error(
+			`No image returned from NIM${finishReason ? ` (finishReason: ${finishReason})` : ''}. Try again, pick another model, or use ComfyUI.`
+		);
 	}
 	return b64;
 }
