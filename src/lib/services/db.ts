@@ -224,6 +224,8 @@ export interface AppConfig {
 	comfyCfg?: number;
 	comfyClipSkip?: number;
 	negativePrompt?: string;
+	/** Comic prompt format: booru tags suit Illustrious/Pony/NoobAI; prose suits SDXL/Flux. */
+	comfyPromptStyle?: 'booru' | 'prose';
 	[key: string]: unknown;
 }
 
@@ -240,7 +242,8 @@ const DEFAULT_CONFIG: AppConfig = {
 	comfySteps: 25,
 	comfyCfg: 7,
 	comfyClipSkip: -2,
-	negativePrompt: ''
+	negativePrompt: '',
+	comfyPromptStyle: 'booru'
 };
 
 export async function getConfig(): Promise<AppConfig> {
@@ -341,6 +344,21 @@ export interface Comic {
 	updatedAt: string;
 }
 
+export type PanelPosition =
+	| 'left'
+	| 'right'
+	| 'center'
+	| 'foreground-left'
+	| 'foreground-right'
+	| 'background'
+	| 'top'
+	| 'bottom';
+
+export interface PanelPlacement {
+	characterId: string;
+	position: PanelPosition;
+}
+
 export interface ComicPanel {
 	id: string;
 	sceneDescription: string;
@@ -352,6 +370,10 @@ export interface ComicPanel {
 	/** Explicit blocking/composition anchor to prevent random crops. */
 	composition?: string;
 	mustShow?: string[];
+	/** Per-character frame positions for regional two-character prompting. */
+	placements?: PanelPlacement[];
+	/** Concise Danbooru-style visual tags for booru-trained checkpoints. */
+	tags?: string[];
 	/** Visual prompt for this panel. Combined with art style + character prompts at render time. */
 	prompt: string;
 	imageBase64: string;

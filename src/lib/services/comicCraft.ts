@@ -213,6 +213,243 @@ export function antiCropNegative(shotType?: string): string {
 }
 
 /**
+ * Sanitize booru tags produced by an LLM (or the fallback translator) into a
+ * clean, deduplicated list. Accepts a string, an array, or anything JSON-ish.
+ */
+export function normalizeBooruTags(input: unknown, max = 24): string[] {
+	let raw: unknown[] = [];
+	if (Array.isArray(input)) raw = input;
+	else if (typeof input === 'string') raw = input.split(/[,\n;]+/);
+	else if (input && typeof input === 'object') raw = Object.values(input as Record<string, unknown>);
+
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const item of raw) {
+		if (typeof item !== 'string') continue;
+		for (const piece of item.split(/[,\n;]+/)) {
+			let tag = piece
+				.replace(/^[\s\-*•]+/, '')
+				.replace(/[.\s]+$/, '')
+				.replace(/_{1,}/g, ' ')
+				.replace(/\s+/g, ' ')
+				.trim()
+				.toLowerCase();
+			// Canonicalise common colour synonyms so duplicated LLM tags collapse.
+			tag = tag
+				.replace(/\bviolet\b/g, 'purple')
+				.replace(/\bgolden\b/g, 'yellow')
+				.replace(/\bgrey\b/g, 'gray')
+				.replace(/\bcrimson\b/g, 'red');
+			if (!tag || tag.length > 60) continue;
+			if (seen.has(tag)) continue;
+			seen.add(tag);
+			out.push(tag);
+			if (out.length >= max) return out;
+		}
+	}
+	return out;
+}
+
+/**
+ * Heuristic fallback translator from prose scene → Danbooru-style tags.
+ * The planner LLM is the primary translator; this fills gaps (or panels that
+ * were hand-written without tags) and keeps prompts anchored on booru models.
+ */
+export function sceneToBooruTags(sceneText: string, charNames?: string[]): string {
+	const tags: string[] = [];
+
+	if (charNames?.length) {
+		for (const name of charNames) {
+			const tag = name.trim().toLowerCase().replace(/\s+/g, ' ');
+			if (tag) tags.push(tag);
+		}
+	}
+
+	const s = sceneText.toLowerCase();
+	const has = (re: RegExp) => re.test(s);
+	const add = (re: RegExp, ...out: string[]) => {
+		if (re.test(s)) tags.push(...out);
+	};
+
+	// Hair / eyes / body
+	for (const [re, color] of [
+		[/pink hair|pink-haired/, 'pink hair'],
+		[/silver hair|silver-haired|white hair/, 'silver hair'],
+		[/black hair|black-haired|dark hair/, 'black hair'],
+		[/blonde hair|blond hair|golden hair/, 'blonde hair'],
+		[/red hair|auburn hair|crimson hair/, 'red hair'],
+		[/blue hair/, 'blue hair'],
+		[/violet hair|purple hair/, 'purple hair'],
+		[/brown hair|chestnut hair/, 'brown hair']
+	] as [RegExp, string][]) add(re, color);
+	for (const [re, color] of [
+		[/violet eyes?|purple eyes?/, 'purple eyes'],
+		[/blue eyes?/, 'blue eyes'],
+		[/green eyes?/, 'green eyes'],
+		[/red eyes?|crimson eyes?/, 'red eyes'],
+		[/golden eyes?|amber eyes?|yellow eyes?/, 'yellow eyes'],
+		[/brown eyes?/, 'brown eyes'],
+		[/gray eyes?|grey eyes?/, 'grey eyes']
+	] as [RegExp, string][]) add(re, color);
+
+	add(/long hair|flowing hair/, 'long hair');
+	add(/short hair|bob cut/, 'short hair');
+	add(/ponytail/, 'ponytail');
+	add(/twin tails?|twintails?/, 'twintails');
+	add(/braid(ed|s)?/, 'braid');
+	add(/bangs|fringe/, 'bangs');
+	add(/curvy|hourglass/, 'curvy female');
+	add(/muscular|toned|broad-shouldered/, 'muscular male');
+	add(/tall (man|woman|figure)/, 'tall');
+
+	// Clothing & state
+	add(/school uniform|uniform/, 'school uniform');
+	add(/sailor (uniform|outfit)/, 'sailor uniform');
+	add(/kimono|yukata/, 'kimono');
+	if (/\bdress\b/.test(s) && !/dress shoes/.test(s)) tags.push('dress');
+	add(/nightgown|nightdress/, 'nightgown');
+	add(/shirt|blouse/, 'shirt');
+	add(/jacket|coat|cloak|mantle/, 'jacket');
+	add(/armor|armour/, 'armor');
+	add(/gloves?/, 'gloves');
+	add(/thigh ?highs?|stockings?/, 'thighhighs');
+	add(/garter belt/, 'garter belt');
+	add(/lingerie|lace underwear/, 'lingerie');
+	add(/underwear|panties/, 'underwear');
+	add(/\bbra\b|\bbrassiere\b/, 'bra');
+	add(/naked|nude|nudity|undressed|bare skin/, 'nude');
+	add(/topless|bare breast|breasts exposed/, 'topless');
+	add(/bottomless/, 'bottomless');
+	add(/skirt ?lift|raised skirt/, 'skirt lift');
+	add(/cleavage/, 'cleavage');
+	add(/bare shoulders/, 'bare shoulders');
+	add(/wet (clothes|hair|skin)|rain-soaked/, 'wet');
+	add(/glasses|spectacles/, 'glasses');
+	add(/ribbon|bow/, 'ribbon');
+
+	// Expression / emotion
+	add(/blush(es|ing)?|flushed/, 'blush');
+	add(/smil(e|es|ing)|grin/, 'smile');
+	add(/laugh(s|ing)?|giggl/, 'laughing');
+	add(/cry(ing)?|tears|weeping/, 'crying');
+	add(/angry|furious|rage/, 'angry');
+	add(/surprised|shocked|wide-eyed/, 'surprised');
+	add(/expressionless|blank stare/, 'expressionless');
+	add(/half-closed eyes|bedroom eyes|seductive look/, 'half-closed eyes');
+	add(/parted lips|open mouth|gasping/, 'parted lips');
+	add(/moan(s|ing)?|groan/, 'moaning');
+	add(/tension|apprehensive|uneasy/, 'tension');
+	add(/shy|timid|embarrassed/, 'embarrassed');
+	add(/desire|lust|longing|passion/, 'desire');
+
+	// Action / pose
+	add(/kiss(es|ing)?/, 'kiss');
+	add(/embrac(e|es|ing)|hug(s|ging)?/, 'hug');
+	add(/holding hands?|clasped hands?/, 'holding hands');
+	add(/intertwined|entwined|cuddling|spooning/, 'embracing');
+	add(/lying (on|in) (the )?bed|on the bed/, 'lying on bed');
+	add(/sitting/, 'sitting');
+	add(/standing/, 'standing');
+	add(/kneel(s|ing)?/, 'kneeling');
+	add(/walking/, 'walking');
+	add(/running/, 'running');
+	add(/looking (at|into) (each other|her eyes|his eyes|their eyes)/, 'looking at another');
+	add(/looking at viewer|gaze at viewer/, 'looking at viewer');
+	add(/pinned|pressing (her|him|them) against/, 'pinned');
+	add(/undress(ing)?|stripping|unbuttoning/, 'undressing');
+	add(/intercourse|sex|penetrat/, 'intercourse');
+	add(/caress(es|ing)?|stroking|fondl/, 'caressing');
+
+	// Shot / framing
+	add(/full[- ]body|head to toe/, 'full body');
+	add(/upper body|waist-up|waist up/, 'upper body');
+	add(/cowboy shot|thigh-up/, 'cowboy shot');
+	add(/close[- ]?up|face shot|portrait/, 'close-up');
+	add(/wide shot|establishing|long shot/, 'wide shot');
+	add(/from (above|side|below)|high angle|low angle/, 'from side');
+	add(/over[- ]the[- ]shoulder/, 'over-the-shoulder');
+	add(/two[- ]shot|both (of them|characters)/, 'two-shot');
+
+	// Setting / time / lighting
+	add(/bedroom|chamber|boudoir/, 'bedroom');
+	add(/door(way)?|threshold/, 'door');
+	add(/window/, 'window');
+	add(/moonlight|moonlit|under the moon/, 'moonlight');
+	add(/candlelight|candle ?lit|candles/, 'candlelight');
+	add(/sunset|dusk/, 'sunset');
+	add(/night/, 'night');
+	add(/rain(ing)?|storm/, 'rain');
+	add(/forest|woods/, 'forest');
+	add(/garden|meadow/, 'garden');
+	add(/tavern|inn|bar/, 'tavern');
+	add(/castle|throne room|palace/, 'castle');
+	add(/classroom|school/, 'classroom');
+	add(/library|study/, 'library');
+	add(/forest|dungeon|cave/, 'cave');
+	add(/dramatic (lighting|shadows)|chiaroscuro/, 'dramatic shadows');
+	add(/rim ?light/, 'rim lighting');
+	add(/backlit|backlight/, 'backlighting');
+	add(/soft light|gentle light/, 'soft lighting');
+
+	// Fallback for explicitly erotic prose when no matching tag hit.
+	if (has(/sex|erotic|sen(se|sual)|pant(ing|ed)|thrust|climax|orgasm/)) {
+		add(/sex|erotic|sen(se|sual)|pant(ing|ed)|thrust|climax|orgasm/, 'nsfw');
+	}
+
+	return normalizeBooruTags(tags, 16).join(', ');
+}
+
+/** Map a planner shotType label onto compact booru framing tags. */
+export function shotTypeToBooruTags(shotType?: string): string[] {
+	const s = (shotType || '').toLowerCase();
+	if (!s) return [];
+	const tags: string[] = [];
+	if (/establish|wide|long shot|scenery/.test(s)) tags.push('wide shot', 'scenery');
+	if (/two[- ]?shot|three[- ]?shot|group shot/.test(s)) tags.push(s.includes('three') ? 'three-shot' : 'two-shot');
+	if (/medium/.test(s)) tags.push('medium shot');
+	if (/cowboy|thigh/.test(s)) tags.push('cowboy shot');
+	if (/full[- ]?body|head to toe/.test(s)) tags.push('full body');
+	if (/upper[- ]?body|bust|waist/.test(s)) tags.push('upper body');
+	if (/close[- ]?up|closeup|face shot|portrait|facial/.test(s)) tags.push('close-up', 'face focus');
+	if (/detail|insert|macro/.test(s)) tags.push('close-up', 'focus');
+	if (/low[- ]?angle|from below|worm/.test(s)) tags.push('from below');
+	if (/high[- ]?angle|from above|bird/.test(s)) tags.push('from above');
+	if (/over[- ]?the[- ]?shoulder|ots/.test(s)) tags.push('over-the-shoulder');
+	if (/pov|point of view/.test(s)) tags.push('pov');
+	if (/dutch|tilt/.test(s)) tags.push('dutch angle');
+	if (/profile|side view/.test(s)) tags.push('from side');
+	if (/back view|from behind/.test(s)) tags.push('from behind');
+	if (/eye|hand|mouth|detail/.test(s)) tags.push('focused');
+	if (tags.length === 0) tags.push(s.replace(/\s+/g, ' '));
+	return tags;
+}
+
+/** Booru-tag counterpart to buildImageCraftSuffix for tag-trained checkpoints. */
+export function buildBooruCraftTags(direction: ComicDirection, contentMode: ComicContentMode): string[] {
+	const common = ['single panel', 'no text', 'no speech bubble', 'no border'];
+	if (direction === 'manga') {
+		return ['manga', 'monochrome', 'ink', 'screentone', 'high contrast', 'speed lines', 'detailed lineart', ...common];
+	}
+	if (direction === 'western') {
+		return ['western comic', 'painterly', 'bold colors', 'graphic novel', 'dynamic composition', 'dramatic lighting', ...common];
+	}
+	const tags = [
+		'korean manhwa',
+		'webtoon',
+		'detailed lineart',
+		'cel shading',
+		'soft gradient lighting',
+		'expressive eyes',
+		'cinematic composition',
+		'atmospheric depth of field',
+		...common
+	];
+	if (contentMode === 'explicit') tags.unshift('nsfw', 'explicit', 'uncensored', 'mature adult');
+	else if (contentMode === 'suggestive') tags.unshift('suggestive', 'sensual');
+	return tags;
+}
+
+/**
  * Craft layer appended to the final prompt sent to ComfyUI/NIM so even a
  * sparse or generic LLM prompt renders as a composed comic panel.
  */

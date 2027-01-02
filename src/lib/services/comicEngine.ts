@@ -8,25 +8,38 @@
    image backend (ComfyUI / NIM) untouched.
    ══════════════════════════════════════════ */
 
-import type { AppConfig } from './db';
+import type { AppConfig, PanelPlacement, PanelPosition } from './db';
 import { getConfig } from './db';
 import * as llm from './llm';
 import * as sanitize from './sanitize';
 import { repairJson } from './cardEngine';
 import {
 	antiCropNegative,
+	buildBooruCraftTags,
 	buildDirectorNotes,
 	buildImageCraftSuffix,
 	buildLayoutNotes,
 	DIRECTION_OPTIONS,
 	getPageLayout,
 	layoutsForCount,
+	normalizeBooruTags,
 	PAGE_LAYOUTS,
+	sceneToBooruTags,
+	shotTypeToBooruTags,
 	type ComicDirection
 } from './comicCraft';
 
 export type { ComicDirection };
-export { DIRECTION_OPTIONS, PAGE_LAYOUTS, layoutsForCount, getPageLayout, antiCropNegative };
+export {
+	DIRECTION_OPTIONS,
+	PAGE_LAYOUTS,
+	layoutsForCount,
+	getPageLayout,
+	antiCropNegative,
+	normalizeBooruTags,
+	sceneToBooruTags,
+	shotTypeToBooruTags
+};
 
 export type ComicContentMode = 'faithful' | 'suggestive' | 'explicit';
 
@@ -62,6 +75,8 @@ export interface PlannedPanel {
 	shotType: string;
 	composition: string;
 	mustShow: string[];
+	placements: PanelPlacement[];
+	tags: string[];
 	prompt: string;
 	aspectRatio: string;
 	characterIds: string[];
@@ -92,7 +107,8 @@ function clampCount(value: number | undefined): number {
 function buildPlanMessages(
 	opts: PlanComicPanelsOptions,
 	count: number,
-	includeRefs: boolean
+	includeRefs: boolean,
+	booruTags: string = ''
 ): llm.ChatMessage[] {
 	const characters = opts.characters ?? [];
 	const directionStyle = opts.directionStyle ?? 'manhwa';
@@ -123,7 +139,7 @@ function buildPlanMessages(
 
 	const system = `You are a published ${directionStyle} artist and comic director adapting a prose scene into a sequence of comic sub-panels on a page.
 Return ONLY a valid JSON object in this exact shape:
-{"layout":"${chosenLayout.id}","panels":[{"sceneDescription":"...","shotType":"...","composition":"...","mustShow":["..."],"caption":"...","dialogue":"...","prompt":"...","aspectRatio":"3:4","characters":["..."]}]}
+{"layout":"${chosenLayout.id}","panels":[{"sceneDescription":"...","shotType":"...","composition":"...","mustShow":["..."],"placements":[{"character":"...","position":"left"}],"tags":["..."],"caption":"...","dialogue":"...","prompt":"...","aspectRatio":"3:4","characters":["..."]}]}
 
 ${buildDirectorNotes(directionStyle, contentMode)}
 
@@ -134,8 +150,10 @@ Rules:
 - Produce exactly ${count} panel${count === 1 ? '' : 's'} in chronological reading order, staying faithful to the source scene. Do not invent new subplots.
 - "shotType" is a short camera/framing label (e.g. "establishing wide", "medium two-shot", "low-angle hero shot", "over-the-shoulder", "facial close-up", "detail insert"). Vary shot types across panels; use "detail insert" ONLY when a deliberate close detail is genuinely the beat.
 - "composition" states exactly what is inside the frame: who is foreground/background, left/right placement, body angle, eyeline, hand placement, how much of the body is visible, and background elements. "mustShow" is a short array of concrete elements that MUST be visible in the rendered image.
+- "tags" is an array of 10–20 Danbooru/booru-style tags describing this exact panel for a tag-trained anime checkpoint: subject count tags (e.g. "1girl", "1boy", "2girls", "multiple boys"), each visible character's hair/eye/outfit/body-colour tags, pose, expression, action, clothing state (including explicit nudity/sex tags when the scene calls for them), setting, time of day, lighting, and camera/framing tags ("wide shot", "upper body", "close-up", "from below"). Use lowercase comma-free tag phrases, no sentences, no prefixes like "tags:". The tags must agree with "shotType", "composition", "mustShow" and the visible characters; never add a character who is not in the frame.
+- "placements" lists each clearly placed visible character with their position in the frame. Allowed positions: left, right, center, foreground-left, foreground-right, background, top, bottom. For two-character shots assign one character to left and the other to right according to the composition. Leave "placements": [] for detail inserts that show only hands/objects or when a character is not clearly placed.
 - Each panel is ONE still image. The app overlays captions and speech bubbles, so never draw text, lettering, borders, or speech bubbles inside the image prompt.
-- Each "prompt" must obey "shotType", "composition" and "mustShow" exactly, and repeat each visible character's appearance from the character notes, plus pose/action, setting, lighting and mood. Never substitute an isolated eye, hand, or random close-up for the specified framing.
+- Each "prompt" must obey "shotType", "composition" and "mustShow" exactly, and repeat each visible character's appearance from the character notes, plus pose/action, setting, lighting and mood. Never substitute an isolated eye, hand, or random close-up for the specified framing. ("prompt" is the prose fallback for prose-style models; "tags" is the booru prompt for Illustrious/NoobAI/Pony checkpoints.)
 - "caption" is optional narration only; "dialogue" is optional spoken lines only (e.g. "Name: line"). Use "" when not needed.
 - "aspectRatio" must be one of: ${PANEL_ASPECT_RATIOS.join(', ')}. Default to "3:4" unless a wide shot calls for "16:9" or "3:2".
 - "characters" lists the exact names (or ids) of the listed characters visible in this panel.
@@ -148,7 +166,8 @@ Rules:
 		`Art style: ${opts.artStyle?.trim() || (directionStyle === 'manhwa' ? 'Korean manhwa / webtoon' : directionStyle)}`,
 		`Characters:\n${characterBlock}`,
 		opts.direction?.trim() ? `Director's notes: ${opts.direction.trim()}` : '',
-		`Scene to adapt:\n<<<SCENE\n${opts.sceneText.trim()}\nSCENE>>>`
+		`Scene to adapt:\n<<<SCENE\n${opts.sceneText.trim()}\nSCENE>>>`,
+		booruTags ? `Draft booru tags from the scene (reference only — refine and expand per panel): ${booruTags}` : ''
 	]
 		.filter(Boolean)
 		.join('\n\n');
@@ -191,9 +210,8 @@ async function requestPlan(
 		maxTokens: Math.min(8192, 1800 + count * 900),
 		temperature: 0.7,
 		// Cap hidden reasoning so reasoning models leave room for the JSON answer.
-		...(entry.provider === 'openrouter'
-			? { reasoning: { effort: 'low' as const, max_tokens: 512 } }
-			: {})
+		// OpenRouter rejects specifying both effort and max_tokens together.
+		...(entry.provider === 'openrouter' ? { reasoning: { max_tokens: 512 } } : {})
 	};
 
 	const shouldSanitize =
@@ -297,6 +315,57 @@ function normalizeRatio(value: unknown): string {
 	return (PANEL_ASPECT_RATIOS as readonly string[]).includes(ratio) ? ratio : '3:4';
 }
 
+const VALID_POSITIONS: PanelPosition[] = [
+	'left',
+	'right',
+	'center',
+	'foreground-left',
+	'foreground-right',
+	'background',
+	'top',
+	'bottom'
+];
+
+function parsePlacements(
+	raw: unknown,
+	characters: ComicCharacterRef[],
+	characterIds: string[]
+): PanelPlacement[] {
+	if (!Array.isArray(raw)) return [];
+	const present = new Set(characterIds);
+	const out: PanelPlacement[] = [];
+	for (const item of raw) {
+		let name = '';
+		let position = '';
+		if (typeof item === 'string') {
+			const colon = item.indexOf(':');
+			if (colon >= 0) {
+				name = item.slice(0, colon);
+				position = item.slice(colon + 1);
+			} else {
+				// Only split on an en/em dash so "foreground-left" stays intact.
+				const parts = item.split(/[–—]/);
+				name = parts[0] ?? '';
+				position = parts[1] ?? '';
+			}
+		} else if (item && typeof item === 'object') {
+			const obj = item as Record<string, unknown>;
+			name = asString(obj.character ?? obj.name ?? obj.characterId ?? obj.character_id);
+			position = asString(obj.position ?? obj.region ?? obj.side);
+		}
+		const pos = position
+			.trim()
+			.toLowerCase()
+			.replace(/[\s_]+/g, '-') as PanelPosition;
+		if (!VALID_POSITIONS.includes(pos)) continue;
+		const id = resolveCharacterIds([name], characters, name)[0];
+		if (!id || !present.has(id)) continue;
+		if (out.some((p) => p.characterId === id)) continue;
+		out.push({ characterId: id, position: pos });
+	}
+	return out;
+}
+
 function resolveCharacterIds(
 	raw: unknown,
 	characters: ComicCharacterRef[],
@@ -376,6 +445,16 @@ function normalizePlannedScene(
 			characters,
 			`${sceneDescription} ${dialogue} ${caption} ${prompt}`
 		);
+		let tags = normalizeBooruTags(obj.tags ?? obj.booruTags ?? obj.booru_tags);
+		if (tags.length === 0) {
+			const names = characters.filter((c) => characterIds.includes(c.id)).map((c) => c.name);
+			tags = normalizeBooruTags(sceneToBooruTags(`${sceneDescription} ${composition} ${prompt}`, names));
+		}
+		const placements = parsePlacements(
+			obj.placements ?? obj.characterPlacements ?? obj.character_positions,
+			characters,
+			characterIds
+		);
 		return {
 			sceneDescription: sceneDescription || prompt,
 			dialogue,
@@ -383,9 +462,11 @@ function normalizePlannedScene(
 			shotType,
 			composition,
 			mustShow,
+			placements,
 			prompt,
 			aspectRatio,
-			characterIds
+			characterIds,
+			tags
 		};
 	});
 	return { layout: opts.layoutMode === 'single' ? 'single' : layout, panels };
@@ -411,18 +492,33 @@ export async function planComicPanels(opts: PlanComicPanelsOptions): Promise<Pla
 	const includeRefs =
 		!shouldSanitize &&
 		(opts.characters ?? []).some((c) => c.referenceImage?.startsWith('data:image/'));
-	const messages = buildPlanMessages(opts, count, includeRefs);
-	const textOnlyMessages = includeRefs ? buildPlanMessages(opts, count, false) : messages;
+	// Heuristic scene tags are passed as a draft; the planner LLM returns the
+	// final per-panel booru tags, which are validated by normalizeBooruTags.
+	const booruTags = sceneToBooruTags(
+		opts.sceneText ?? '',
+		opts.characters?.map((c) => c.name) ?? []
+	);
+	const messages = buildPlanMessages(opts, count, includeRefs, booruTags);
+	const textOnlyMessages = includeRefs ? buildPlanMessages(opts, count, false, booruTags) : messages;
 	const raw = await requestPlan(entry, config, messages, count, textOnlyMessages);
 	return normalizePlannedScene(extractJson(raw), opts, count);
 }
 
-/**
- * Compose the final prompt sent to ComfyUI/NIM for one sub-panel.
- * Deterministic framing anchors (shotType / composition / mustShow) keep the
- * image model from wandering off into an isolated eye or random crop.
- */
-export function buildPanelImagePrompt(opts: {
+export interface PanelPromptRegion {
+	prompt: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	strength?: number;
+}
+
+export interface PanelPromptBundle {
+	prompt: string;
+	regions: PanelPromptRegion[];
+}
+
+export interface BuildPanelPromptOptions {
 	scenePrompt: string;
 	artStyle?: string;
 	characters?: ComicCharacterRef[];
@@ -431,12 +527,215 @@ export function buildPanelImagePrompt(opts: {
 	shotType?: string;
 	composition?: string;
 	mustShow?: string[];
-}): string {
+	/** Per-character frame positions for regional conditioning. */
+	placements?: PanelPlacement[];
+	/** Validated booru tags from the planner (or hand-edited by the user). */
+	tags?: string[];
+	/** "booru" emits comma-separated Danbooru tags; "prose" emits labeled sentences. */
+	promptStyle?: 'booru' | 'prose';
+}
+
+const POSITION_RECTS: Record<
+	PanelPosition,
+	{ x: number; y: number; width: number; height: number }
+> = {
+	left: { x: 0, y: 0, width: 0.5, height: 1 },
+	right: { x: 0.5, y: 0, width: 0.5, height: 1 },
+	center: { x: 0.15, y: 0, width: 0.7, height: 1 },
+	'foreground-left': { x: 0, y: 0, width: 0.56, height: 1 },
+	'foreground-right': { x: 0.44, y: 0, width: 0.56, height: 1 },
+	background: { x: 0.12, y: 0, width: 0.76, height: 0.85 },
+	top: { x: 0, y: 0, width: 1, height: 0.55 },
+	bottom: { x: 0, y: 0.45, width: 1, height: 0.55 }
+};
+
+const SUBJECT_SHEET_TAG =
+	/^(?:solo|\d+girls?|\d+boys?|\d+others?|multiple (?:girls|boys|others)|(?:male|female) focus|couple)$/;
+
+/** Drop generic appearance tags when a more specific tag already covers them. */
+function pruneAppearanceTags(tags: string[]): string[] {
+	return tags.filter((tag, i) => {
+		const tagWords = tag.split(' ');
+		return !tags.some((other, j) => {
+			if (i === j || other.length <= tag.length) return false;
+			if (other.endsWith(` ${tag}`)) return true;
+			if (tagWords.length > 1) {
+				const otherWords = other.split(' ');
+				return tagWords.every((w) => otherWords.includes(w));
+			}
+			return false;
+		});
+	});
+}
+
+/**
+ * Compose the final prompt sent to ComfyUI/NIM for one sub-panel.
+ * Deterministic framing anchors (shotType / composition / mustShow) keep the
+ * image model from wandering off into an isolated eye or random crop.
+ *
+ * For two-character panels the returned bundle also carries per-character
+ * regions so ComfyUI can apply regional conditioning and stop hair/eye tags
+ * from bleeding from one character into the other.
+ */
+export function buildPanelPromptBundle(opts: BuildPanelPromptOptions): PanelPromptBundle {
+	const directionStyle = opts.directionStyle ?? 'manhwa';
+	const contentMode = opts.contentMode ?? 'faithful';
+
+	if (opts.promptStyle !== 'prose') {
+		const panelTags = normalizeBooruTags(opts.tags);
+		const shotTags = shotTypeToBooruTags(opts.shotType);
+		const mustShowTags = normalizeBooruTags(opts.mustShow ?? []);
+		const proseNotes: string[] = [];
+		const detailInsert = /detail|insert|macro/i.test(opts.shotType || '');
+
+		interface CharInfo {
+			id: string;
+			name: string;
+			subject?: '1girl' | '1boy';
+			tags: string[];
+			proseNote?: string;
+		}
+		const infos: CharInfo[] = [];
+		const allCharTags = new Set<string>();
+		const charWords = new Set<string>();
+		const charNames = new Set<string>();
+		let girls = 0;
+		let boys = 0;
+		let others = 0;
+
+		for (const c of opts.characters ?? []) {
+			const style = c.stylePrompt?.trim() ?? '';
+			const description = c.description?.trim() ?? '';
+			const source = style || description;
+			const low = `${style} ${description}`.toLowerCase();
+			const subject = /\b1girl\b|\b(?:woman|girl|female|lady|she|her)\b/.test(low)
+				? ('1girl' as const)
+				: /\b1boy\b|\b(?:man|boy|male|gentleman|he|him)\b/.test(low)
+					? ('1boy' as const)
+					: undefined;
+			if (subject === '1girl') girls++;
+			else if (subject === '1boy') boys++;
+			else others++;
+			if (c.name?.trim()) charNames.add(c.name.trim().toLowerCase());
+
+			const looksTaggy = !!style && !/[.!?]\s/.test(style) && !/\b(is|has|with)\b/i.test(style);
+			let rawTags: string[];
+			let proseNote: string | undefined;
+			if (looksTaggy) {
+				rawTags = normalizeBooruTags(style, 40);
+			} else if (source) {
+				rawTags = normalizeBooruTags(sceneToBooruTags(source, [c.name]), 30);
+				if (source !== description) proseNote = `${c.name}: ${style.replace(/\s+/g, ' ')}`;
+			} else {
+				rawTags = [];
+			}
+			const designTags = rawTags.filter((t) => !SUBJECT_SHEET_TAG.test(t));
+			for (const t of designTags) {
+				allCharTags.add(t);
+				for (const w of t.split(/[\s-]+/)) if (w.length > 2) charWords.add(w);
+			}
+			const tags = pruneAppearanceTags(designTags).slice(0, 20);
+			infos.push({ id: c.id, name: c.name, subject, tags, proseNote });
+		}
+
+		// Regional conditioning for multi-character panels (disabled for detail
+		// inserts such as a close-up of hands).
+		let regions: PanelPromptRegion[] = [];
+		if (!detailInsert && infos.length >= 2) {
+			const placementMap = new Map<string, PanelPosition>();
+			for (const p of opts.placements ?? []) {
+				if (POSITION_RECTS[p.position] && infos.some((c) => c.id === p.characterId)) {
+					placementMap.set(p.characterId, p.position);
+				}
+			}
+			if (placementMap.size < 2) {
+				const fallback: PanelPosition[] = ['left', 'right', 'center', 'background'];
+				infos.forEach((info, i) => {
+					if (!placementMap.has(info.id)) {
+						placementMap.set(info.id, fallback[Math.min(i, fallback.length - 1)]);
+					}
+				});
+			}
+			regions = infos
+				.filter((info) => placementMap.has(info.id))
+				.map((info) => {
+					const rect = POSITION_RECTS[placementMap.get(info.id)!];
+					const prompt = [info.subject, info.name, ...info.tags, info.proseNote]
+						.filter(Boolean)
+						.join(', ');
+					return { prompt, ...rect, strength: 1.0 };
+				});
+		}
+
+		// Ensure subject-count tags match the characters actually in the panel.
+		// The planner's own count tags can disagree (e.g. "multiple boys" for a
+		// one-man/one-woman shot), so recompute from the cast when we have one.
+		let effectivePanelTags = panelTags;
+		if (infos.length > 0 && !detailInsert) {
+			effectivePanelTags = effectivePanelTags.filter((t) => !SUBJECT_SHEET_TAG.test(t));
+		}
+		// When regions are active, character appearance tags live in their
+		// spatial region prompt so they cannot bleed into the other character.
+		// Strip duplicate design tags from the shared panel prompt.
+		if (regions.length > 0) {
+			effectivePanelTags = effectivePanelTags.filter((t) => {
+				if (allCharTags.has(t) || charNames.has(t)) return false;
+				const words = t.split(/[\s-]+/).filter(Boolean);
+				// Drop compound variants such as "black long coat" when every
+				// word already appears in a character's design tags.
+				return !(words.length > 0 && words.every((w) => charWords.has(w)));
+			});
+		}
+		const inferredCounts: string[] = [];
+		if (infos.length > 0 && !detailInsert) {
+			if (girls > 0) inferredCounts.push(girls === 1 ? '1girl' : `${girls}girls`);
+			if (boys > 0) inferredCounts.push(boys === 1 ? '1boy' : `${boys}boys`);
+			if (others > 0) inferredCounts.push(others === 1 ? '1other' : `${others}others`);
+		}
+
+		const includeCharTags = regions.length === 0 && !detailInsert;
+		const charTags = includeCharTags ? infos.flatMap((info) => [info.name, ...info.tags]) : [];
+		if (!includeCharTags && !detailInsert) {
+			for (const info of infos) if (info.proseNote) proseNotes.push(info.proseNote);
+		}
+
+		// Order by importance: rating/quality → panel action & setting → framing
+		// → character design → style/craft. Panel-specific tags must never be
+		// crowded out by long character sheets.
+		const tags: string[] = [];
+		if (contentMode === 'explicit') tags.push('nsfw', 'explicit', 'uncensored');
+		else if (contentMode === 'suggestive') tags.push('suggestive');
+		tags.push(
+			'masterpiece',
+			'best quality',
+			'amazing quality',
+			'very aesthetic',
+			'absurdres',
+			'highres'
+		);
+		tags.push(...inferredCounts, ...effectivePanelTags);
+		if (effectivePanelTags.length < 8 && regions.length === 0) {
+			tags.push(...normalizeBooruTags(sceneToBooruTags(opts.scenePrompt)));
+		}
+		tags.push(...shotTags, ...mustShowTags);
+		tags.push(...charTags);
+		if (opts.artStyle?.trim()) tags.push(...normalizeBooruTags(opts.artStyle));
+		tags.push(...buildBooruCraftTags(directionStyle, contentMode));
+
+		const unique = normalizeBooruTags(tags, 65);
+		if (opts.composition?.trim()) {
+			// Keep the full framing instruction once, appended after the tag block.
+			proseNotes.push(`framing: ${opts.composition.trim().replace(/\s+/g, ' ')}`);
+		}
+		return { prompt: [unique.join(', '), ...proseNotes].join('\n'), regions };
+	}
+
 	const parts: string[] = [];
 	if (opts.artStyle?.trim()) parts.push(`Style: ${opts.artStyle.trim()}`);
 	for (const c of opts.characters ?? []) {
 		if (c.stylePrompt?.trim()) parts.push(`Character ${c.name}: ${c.stylePrompt.trim()}`);
 	}
+	if (opts.tags?.length) parts.push(`Booru tags: ${opts.tags.join(', ')}`);
 	if (opts.shotType?.trim()) parts.push(`Shot: ${opts.shotType.trim()}`);
 	if (opts.composition?.trim()) parts.push(`Composition: ${opts.composition.trim()}`);
 	if (opts.mustShow?.length) parts.push(`Must clearly show: ${opts.mustShow.join('; ')}`);
@@ -445,8 +744,11 @@ export function buildPanelImagePrompt(opts: {
 	parts.push(
 		'Frame the entire described composition; do not crop to an isolated eye, hand, or random single detail unless this is explicitly a detail insert.'
 	);
-	parts.push(
-		buildImageCraftSuffix(opts.directionStyle ?? 'manhwa', opts.contentMode ?? 'faithful')
-	);
-	return parts.join('\n');
+	parts.push(buildImageCraftSuffix(directionStyle, contentMode));
+	return { prompt: parts.join('\n'), regions: [] };
+}
+
+/** Compose the final prompt string sent to ComfyUI/NIM for one sub-panel. */
+export function buildPanelImagePrompt(opts: BuildPanelPromptOptions): string {
+	return buildPanelPromptBundle(opts).prompt;
 }

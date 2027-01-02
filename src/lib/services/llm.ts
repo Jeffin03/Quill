@@ -520,45 +520,58 @@ async function _chat(
 		body.reasoning = options.reasoning;
 	}
 
-	const controller = new AbortController();
-	const timeoutId = setTimeout(() => controller.abort(), 120000);
-
-	try {
-		const response = await fetch(url, {
-			method: 'POST',
-			headers,
-			signal: controller.signal,
-			body: JSON.stringify(body)
-		});
-
-		clearTimeout(timeoutId);
-
-		if (!response.ok) {
-			const errorText = await response.text().catch(() => 'Unknown error');
-			throw new Error(formatApiError(response.status, errorText));
+	let response: Response | null = null;
+	let errorText = '';
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const controller = new AbortController();
+		const timeoutId = setTimeout(() => controller.abort(), 120000);
+		try {
+			response = await fetch(url, {
+				method: 'POST',
+				headers,
+				signal: controller.signal,
+				body: JSON.stringify(body)
+			});
+		} finally {
+			clearTimeout(timeoutId);
 		}
 
-		const data = await response.json();
-		if (data.error) throw new Error(formatStreamError(data.error));
-		const choice = data.choices?.[0];
-		const message = choice?.message;
-		const content = typeof message?.content === 'string' ? message.content : '';
-		const reasoning =
-			message?.reasoning || message?.reasoning_content || message?.reasoning_details;
-		const reasoningTokens = data.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
-
-		if (!content.trim() && (reasoning || reasoningTokens > 0 || choice?.finish_reason === 'length')) {
-			throw new Error(
-				reasoning || reasoningTokens > 0
-					? 'Model returned reasoning but no text — it spent the entire output budget on hidden reasoning. Raise Max Tokens in Settings → API Manager, lower reasoning effort, or choose a non-reasoning model.'
-					: 'Model hit the output token limit before returning any text. Raise Max Tokens in Settings → API Manager or choose a different model.'
-			);
+		if (response.ok) break;
+		errorText = await response.text().catch(() => 'Unknown error');
+		const retryable =
+			response.status === 429 ||
+			response.status === 502 ||
+			response.status === 503 ||
+			response.status === 504;
+		if (retryable && attempt < 2) {
+			// Free/shared model pools briefly rate-limit or drop capacity; back off
+			// and retry (a router such as openrouter/free may pick another provider).
+			await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+			response = null;
+			continue;
 		}
-		return content;
-	} catch (err) {
-		clearTimeout(timeoutId);
-		throw err;
+		throw new Error(formatApiError(response.status, errorText));
 	}
+	if (!response) {
+		throw new Error('No response from model provider after retries.');
+	}
+
+	const data = await response.json();
+	if (data.error) throw new Error(formatStreamError(data.error));
+	const choice = data.choices?.[0];
+	const message = choice?.message;
+	const content = typeof message?.content === 'string' ? message.content : '';
+	const reasoning = message?.reasoning || message?.reasoning_content || message?.reasoning_details;
+	const reasoningTokens = data.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+
+	if (!content.trim() && (reasoning || reasoningTokens > 0 || choice?.finish_reason === 'length')) {
+		throw new Error(
+			reasoning || reasoningTokens > 0
+				? 'Model returned reasoning but no text — it spent the entire output budget on hidden reasoning. Raise Max Tokens in Settings → API Manager, lower reasoning effort, or choose a non-reasoning model.'
+				: 'Model hit the output token limit before returning any text. Raise Max Tokens in Settings → API Manager or choose a different model.'
+		);
+	}
+	return content;
 }
 
 /**

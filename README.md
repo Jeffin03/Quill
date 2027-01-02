@@ -62,6 +62,8 @@ Download `.safetensors` from [CivitAI](https://civitai.com) or Hugging Face and 
 
 The built-in sampler defaults (**Steps 25, CFG 7, Clip skip -2, Euler/normal**, ~768×1024 portraits) suit Illustrious / NoobAI / Pony checkpoints and keep memory use in check on an RTX 3050 6 GB. You can tune steps, CFG, clip skip and the negative prompt anytime in **Settings → API Manager → Defaults**. If a checkpoint runs out of memory, launch ComfyUI with `--lowvram` or `--medvram`, or pick an SD 1.5 model.
 
+**Prompt format** — Booru-trained checkpoints respond best to comma-separated Danbooru tags. With **Comic prompt format** set to `booru` (default), the comic planner produces editable per-panel tags (plus `placements` for two-character blocking), and Quill combines them with shot/craft tags, splits long prompts into CLIP-sized chunks, and applies per-character regional conditioning in ComfyUI so designs do not bleed together. Character cards can also extract compact design tags from a reference image via a vision-capable model. Switch to `prose` if you use a natural-language image model instead.
+
 ### Using comic generation from your phone
 
 Your phone cannot reach `localhost`, and an HTTPS PWA cannot call plain `http://<LAN-IP>:8189` (mixed content), so expose the **bridge over HTTPS** rather than raw ComfyUI:

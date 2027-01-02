@@ -34,6 +34,7 @@
 	let comics = $state<Comic[]>([]);
 	let comic = $state<Comic | null>(null);
 	let defaultArtStyle = $state('');
+	let promptStyle = $state<'booru' | 'prose'>('booru');
 	let pendingScene = $state<string | null>(null);
 
 	/** Character cards from the story — the single source of truth for appearance. */
@@ -65,6 +66,7 @@
 	let panelShotType = $state('');
 	let panelComposition = $state('');
 	let panelDialogue = $state('');
+	let panelTags = $state('');
 	let panelPrompt = $state('');
 	let panelAspect = $state('3:4');
 	let panelCharacterIds = $state<string[]>([]);
@@ -103,6 +105,7 @@
 	async function init() {
 		const [config, list] = await Promise.all([db.getConfig(), api.listComics(story.id)]);
 		defaultArtStyle = config.artStyle || '';
+		promptStyle = config.comfyPromptStyle === 'prose' ? 'prose' : 'booru';
 		comics = list;
 		if (initialSceneId) {
 			const source = story.messages.find((m) => m.id === initialSceneId);
@@ -183,6 +186,7 @@
 		panelShotType = '';
 		panelComposition = '';
 		panelDialogue = '';
+		panelTags = '';
 		panelPrompt = '';
 		panelAspect = '3:4';
 		panelCharacterIds = [];
@@ -196,6 +200,7 @@
 		panelShotType = panel.shotType ?? '';
 		panelComposition = panel.composition ?? '';
 		panelDialogue = panel.dialogue;
+		panelTags = (panel.tags ?? []).join(', ');
 		panelPrompt = panel.prompt;
 		panelAspect = panel.aspectRatio || '3:4';
 		panelCharacterIds = [...(panel.characterIds ?? [])];
@@ -214,6 +219,7 @@
 			shotType: panelShotType.trim(),
 			composition: panelComposition.trim(),
 			dialogue: panelDialogue.trim(),
+			tags: comicEngine.normalizeBooruTags(panelTags),
 			prompt: panelPrompt.trim(),
 			aspectRatio: panelAspect,
 			characterIds: panelCharacterIds
@@ -326,6 +332,8 @@
 						shotType: p.shotType,
 						composition: p.composition,
 						mustShow: p.mustShow,
+						placements: p.placements,
+						tags: p.tags,
 						dialogue: p.dialogue,
 						prompt: p.prompt,
 						aspectRatio: p.aspectRatio,
@@ -369,7 +377,7 @@
 	async function renderPanelImage(panel: ComicPanel, signal?: AbortSignal) {
 		if (!comic) return;
 		const panelChars = characters.filter((c) => (panel.characterIds ?? []).includes(c.id));
-		const prompt = comicEngine.buildPanelImagePrompt({
+		const bundle = comicEngine.buildPanelPromptBundle({
 			scenePrompt: panel.prompt || panel.sceneDescription,
 			artStyle: comic.artStyle || defaultArtStyle,
 			characters: panelChars,
@@ -377,11 +385,15 @@
 			contentMode: (comic.contentMode as comicEngine.ComicContentMode) || 'faithful',
 			shotType: panel.shotType,
 			composition: panel.composition,
-			mustShow: panel.mustShow
+			mustShow: panel.mustShow,
+			placements: panel.placements,
+			tags: panel.tags,
+			promptStyle
 		});
 
 		const imageBase64 = await imageGen.generateImage({
-			prompt,
+			prompt: bundle.prompt,
+			regions: bundle.regions,
 			extraNegativePrompt: comicEngine.antiCropNegative(panel.shotType),
 			aspectRatio: panel.aspectRatio || '3:4',
 			signal
@@ -825,6 +837,22 @@
 						rows={2}
 						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-none"
 					></textarea>
+				</div>
+				<div>
+					<label for="panel-tags" class="text-xs text-muted-foreground block mb-1.5">
+						Booru tags (editable before generation — used for tag-trained checkpoints)
+					</label>
+					<textarea
+						id="panel-tags"
+						bind:value={panelTags}
+						placeholder="e.g. 2girls, pink hair, long hair, school uniform, bedroom, wide shot, upper body"
+						rows={3}
+						class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground rounded-lg px-3 py-2 text-sm outline-none focus:border-primary/40 resize-none"
+					></textarea>
+					<p class="text-[10px] text-muted-foreground/60 mt-1">
+						Comma-separated Danbooru-style tags. The planner fills these for every panel; edit
+						or remove tags here before generating.
+					</p>
 				</div>
 				<div>
 					<label for="panel-dialogue" class="text-xs text-muted-foreground block mb-1.5"

@@ -8,6 +8,9 @@ Based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Booru-tag prompting for tag-trained checkpoints — the comic planner emits per-panel Danbooru-style `tags` (validated and normalised), which are editable in the panel editor before generation; a **Comic prompt format** setting switches between `booru` (default) and labeled `prose` prompts, and character cards can extract compact design tags from their reference image using a vision model
+- Regional two-character conditioning — planned panels carry per-character `placements` (left/right/foreground/background), and ComfyUI combines per-character `ConditioningSetAreaPercentage` prompts with the shared scene prompt so hair/eye/outfit tags no longer bleed between characters
+- Long prompt handling for ComfyUI — prompts are split on comma boundaries into ~55-word chunks and combined with `ConditioningConcat` to work around SDXL CLIP's 77-token limit, keeping late framing/craft anchors from being truncated
 - Manhwa page layouts — compose a scene into sub-panels arranged in a grid or asymmetric page (hero + two, vertical/horizontal split, tall-left asymmetric, triptych, 2×2 / 2×3 grid, webtoon flow) with comic gutters; each sub-panel is generated separately and placed by the browser
 - Deterministic framing anchors — planned panels now carry `shotType`, `composition`, and `mustShow`, injected into the final image prompt with anti-crop negative terms so a scene does not collapse into an isolated eye or random detail; planning applies causality-between-cuts and verbatim continuity-glue rules inspired by Comfy's `comfy-director` skill
 - Comic direction craft — per-comic *Manhwa / Webtoon*, *Manga*, or *Western comic* director layer covering shot variety, blocking/eyelines/hand placement, character-consistency anchors, movement continuity, line/tone craft, and adult manhwa framing; applied to both panel planning and the final ComfyUI image prompt
@@ -30,6 +33,9 @@ Based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- OpenRouter reasoning options — planner and character-design requests no longer send `effort` and `max_tokens` together (which OpenRouter rejects with HTTP 400), and transient 429/502/503/504 responses from shared free-model pools are retried with backoff
+- Free-vision character design extraction — generous output budgets and hidden-reasoning caps prevent free reasoning models from returning empty tag lines
+- Fallback booru translator false positives — "dress shoes" no longer emits `dress`, and "braced"/"embraced" no longer emits `bra`
 - Generic "All API endpoints failed" errors — failover now reports the actual endpoint and provider message (429/403/404, etc.) and logs each failure to the console
 - OpenRouter stream errors returned inside a 200 SSE response being silently ignored — error events now surface and stop failover once partial prose has already streamed
 - Reasoning models consuming the entire card-extraction token budget — OpenRouter card calls now use low reasoning effort and a higher output allowance

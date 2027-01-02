@@ -370,13 +370,13 @@
 								</div>
 							{/if}
 							<label for="add-style-prompt" class="text-[10px] text-muted-foreground block">
-								Style Prompt
+								Character design / booru tags
 							</label>
 							<textarea
 								id="add-style-prompt"
 								bind:value={addStylePrompt}
 								rows={3}
-								placeholder="Visual prompt injected into every scene this character appears in…"
+								placeholder="Extracted design tags injected into every panel this character appears in…"
 								class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground text-xs rounded-lg px-2.5 py-2 resize-none outline-none focus:border-primary/40"
 							></textarea>
 							<button
@@ -386,10 +386,10 @@
 							>
 								{#if generatingPrompt}
 									<LoaderCircle size={13} class="animate-spin" />
-									Generating…
+									Extracting…
 								{:else}
 									<Wand2 size={13} />
-									Generate style prompt
+									Extract design from reference
 								{/if}
 							</button>
 						</div>
@@ -519,13 +519,13 @@
 										</div>
 									{/if}
 									<label for="edit-style-prompt" class="text-[10px] text-muted-foreground block">
-										Style Prompt
+										Character design / booru tags
 									</label>
 									<textarea
 										id="edit-style-prompt"
 										bind:value={editStylePrompt}
 										rows={3}
-										placeholder="Visual prompt injected into every scene this character appears in…"
+										placeholder="Extracted design tags injected into every panel this character appears in…"
 										class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground text-xs rounded-lg px-2.5 py-2 resize-none outline-none focus:border-primary/40"
 									></textarea>
 									<button
@@ -535,10 +535,10 @@
 									>
 										{#if generatingPrompt}
 											<LoaderCircle size={13} class="animate-spin" />
-											Generating…
+											Extracting…
 										{:else}
 											<Wand2 size={13} />
-											Generate style prompt
+											Extract design from reference
 										{/if}
 									</button>
 								</div>
@@ -630,7 +630,7 @@
 								{#if isCharacter(card.type) && card.fields?.stylePrompt}
 									<div class="flex items-baseline gap-2">
 										<span class="text-[11px] text-muted-foreground shrink-0 w-28 truncate"
-											>Style Prompt</span
+											>Design tags</span
 										>
 										<span class="text-[11px] text-[#b8b4aa] leading-relaxed"
 											>{card.fields.stylePrompt}</span

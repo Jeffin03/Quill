@@ -56,7 +56,19 @@ export interface GenerateImageOptions {
 	scheduler?: string;
 	/** Shared secret for a tunneled comfy-proxy.mjs (sent as X-Quill-Token). */
 	authToken?: string;
+	/** Optional per-character spatial regions for ComfyUI regional conditioning. */
+	regions?: ImagePromptRegion[];
 	signal?: AbortSignal;
+}
+
+export interface ImagePromptRegion {
+	prompt: string;
+	/** Normalised 0..1 frame coordinates (origin top-left). */
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	strength?: number;
 }
 
 /**
@@ -97,8 +109,20 @@ export async function generateImage(options: GenerateImageOptions): Promise<stri
 	}
 
 	if (entry.provider === 'nim') {
+		// NIM has no regional conditioning, so fold per-character regions back
+		// into the prompt as labelled prose to keep both designs described.
+		const regions = (options.regions ?? []).filter((r) => r.prompt?.trim());
+		const prompt = regions.length
+			? [
+					options.prompt,
+					...regions.map((r) => {
+						const side = r.x <= 0.34 ? 'left' : r.x >= 0.5 ? 'right' : 'center';
+						return `Character on the ${side}: ${r.prompt.trim()}`;
+					})
+				].join('\n')
+			: options.prompt;
 		return generateNimImage(
-			options.prompt,
+			prompt,
 			entry.model || 'black-forest-labs/flux.1-dev',
 			entry.apiKey,
 			options.signal
@@ -270,10 +294,103 @@ export async function discoverComfyCheckpoints(
 	return Array.isArray(choices) ? choices.filter((x): x is string => typeof x === 'string') : [];
 }
 
+/**
+ * SDXL's CLIP tokenizer caps each CLIPTextEncode at 77 tokens (~55 words).
+ * Splitting long director prompts into chunks and joining them with
+ * ConditioningConcat keeps composition anchors and craft details from being
+ * silently truncated.
+ */
+function splitPromptChunks(text: string, maxWords = 55): string[] {
+	const clean = text.trim().replace(/\s+/g, ' ');
+	if (!clean) return [''];
+	const words = clean.split(' ');
+	const chunks: string[] = [];
+
+	// Prefer splitting on comma boundaries so booru tag phrases are not cut in
+	// half. Pack consecutive tags into chunks under the word budget.
+	if (clean.includes(',')) {
+		let current: string[] = [];
+		let currentWords = 0;
+		const flush = () => {
+			if (current.length) {
+				chunks.push(current.join(', '));
+				current = [];
+				currentWords = 0;
+			}
+		};
+		for (const rawPart of clean.split(',')) {
+			const part = rawPart.trim();
+			if (!part) continue;
+			const partWords = part.split(' ').length;
+			if (partWords > maxWords) {
+				flush();
+				for (let i = 0; i < partWords; i += maxWords) {
+					const slice = part.split(' ').slice(i, i + maxWords).join(' ');
+					if (slice) chunks.push(slice);
+				}
+				continue;
+			}
+			if (currentWords + partWords > maxWords) flush();
+			current.push(part);
+			currentWords += partWords;
+		}
+		flush();
+		if (chunks.length) return chunks;
+	}
+
+	for (let i = 0; i < words.length; i += maxWords) {
+		chunks.push(words.slice(i, i + maxWords).join(' '));
+	}
+	return chunks;
+}
+
+interface ComfyNode {
+	class_type: string;
+	inputs: Record<string, unknown>;
+}
+
+function addConditioningChunks(
+	workflow: Record<string, ComfyNode>,
+	chunks: string[],
+	clipRef: [string, number],
+	nextId: () => string
+): [string, number] {
+	const encoders: string[] = [];
+	for (const chunk of chunks) {
+		const id = nextId();
+		workflow[id] = {
+			class_type: 'CLIPTextEncode',
+			inputs: { text: chunk, clip: clipRef }
+		};
+		encoders.push(id);
+	}
+	let last = encoders[0];
+	for (let i = 1; i < encoders.length; i++) {
+		const id = nextId();
+		workflow[id] = {
+			class_type: 'ConditioningConcat',
+			inputs: {
+				conditioning_to: [last, 0],
+				conditioning_from: [encoders[i], 0]
+			}
+		};
+		last = id;
+	}
+	return [last, 0];
+}
+
 function buildComfyWorkflow(options: GenerateImageOptions, model: string) {
 	const { width, height } = getImageDimensions(options);
 	const clipNode = options.clipSkip && options.clipSkip < -1 ? '10' : '4';
-	return {
+	const clipRef: [string, number] = [clipNode, clipNode === '10' ? 0 : 1];
+	const negative = [
+		options.negativePrompt?.trim() || DEFAULT_NEGATIVE_PROMPT,
+		options.extraNegativePrompt?.trim()
+	]
+		.filter(Boolean)
+		.join(', ');
+
+	const workflow: Record<string, ComfyNode> = {
 		3: {
 			class_type: 'KSampler',
 			inputs: {
@@ -284,8 +401,8 @@ function buildComfyWorkflow(options: GenerateImageOptions, model: string) {
 				scheduler: options.scheduler || 'normal',
 				denoise: 1.0,
 				model: ['4', 0],
-				positive: ['6', 0],
-				negative: ['7', 0],
+				positive: ['20', 0],
+				negative: ['40', 0],
 				latent_image: ['5', 0]
 			}
 		},
@@ -301,22 +418,6 @@ function buildComfyWorkflow(options: GenerateImageOptions, model: string) {
 				width,
 				height,
 				batch_size: 1
-			}
-		},
-		6: {
-			class_type: 'CLIPTextEncode',
-			inputs: {
-				text: options.prompt,
-				clip: [clipNode, clipNode === '10' ? 0 : 1]
-			}
-		},
-		7: {
-			class_type: 'CLIPTextEncode',
-			inputs: {
-				text: [options.negativePrompt?.trim() || DEFAULT_NEGATIVE_PROMPT, options.extraNegativePrompt?.trim()]
-					.filter(Boolean)
-					.join(', '),
-				clip: [clipNode, clipNode === '10' ? 0 : 1]
 			}
 		},
 		8: {
@@ -345,6 +446,58 @@ function buildComfyWorkflow(options: GenerateImageOptions, model: string) {
 				}
 			: {})
 	};
+
+	let nextNodeId = 20;
+	const allocId = () => String(nextNodeId++);
+	let positive = addConditioningChunks(
+		workflow,
+		splitPromptChunks(options.prompt),
+		clipRef,
+		allocId
+	);
+
+	// Regional conditioning: each character is encoded in its own prompt and
+	// restricted to a frame region, then combined with the global scene
+	// conditioning. This prevents hair/eye/outfit tags bleeding between people.
+	for (const region of options.regions ?? []) {
+		if (!region.prompt?.trim() || region.width <= 0 || region.height <= 0) continue;
+		const regionConditioning = addConditioningChunks(
+			workflow,
+			splitPromptChunks(region.prompt),
+			clipRef,
+			allocId
+		);
+		const areaId = allocId();
+		workflow[areaId] = {
+			class_type: 'ConditioningSetAreaPercentage',
+			inputs: {
+				conditioning: regionConditioning,
+				width: Math.min(1, Math.max(0, region.width)),
+				height: Math.min(1, Math.max(0, region.height)),
+				x: Math.min(1, Math.max(0, region.x)),
+				y: Math.min(1, Math.max(0, region.y)),
+				strength: region.strength ?? 1.0
+			}
+		};
+		const combineId = allocId();
+		workflow[combineId] = {
+			class_type: 'ConditioningCombine',
+			inputs: {
+				conditioning_1: positive,
+				conditioning_2: [areaId, 0]
+			}
+		};
+		positive = [combineId, 0];
+	}
+
+	workflow['3'].inputs.positive = positive;
+	workflow['3'].inputs.negative = addConditioningChunks(
+		workflow,
+		splitPromptChunks(negative),
+		clipRef,
+		allocId
+	);
+	return workflow;
 }
 
 function formatComfySubmitError(status: number, body: string): string {
@@ -563,11 +716,11 @@ export async function generateCharacterStylePrompt(opts: StylePromptOptions): Pr
 
 	const hasRef = !!opts.referenceImage?.startsWith('data:image/');
 	const systemContent = hasRef
-		? 'You are an expert at writing image generation prompts for character design. Analyze the attached reference image carefully and translate the character’s exact appearance into a reusable text prompt.'
-		: 'You are an expert at writing image generation prompts for character design.';
-	const userText = `Write a concise visual character design prompt for an AI image generator based on ${
+		? 'You are an expert anime/manhwa character designer and Danbooru tagger. Analyze the attached reference image carefully and extract the character’s exact, reusable visual design. Return ONLY one compact comma-separated line of lowercase Danbooru-style booru tags — no sentences, no labels, no markdown. Include: subject type (1girl/1boy), hair color, length and style, eye color and shape, skin tone, body build, outfit pieces with colors, accessories, and distinctive marks. Do NOT include background, pose, lighting or mood unless they define the character itself.'
+		: 'You are an expert anime/manhwa character designer and Danbooru tagger. Convert the description into one compact comma-separated line of lowercase Danbooru-style booru tags — no sentences, no labels, no markdown. Include: subject type (1girl/1boy), hair color, length and style, eye color and shape, skin tone, body build, outfit pieces with colors, accessories, and distinctive marks.';
+	const userText = `Extract the reusable character design tags for an anime/manhwa image generator from ${
 		hasRef ? 'this description and the attached reference image' : 'this description'
-	}. Include exact hair, eyes, facial features, body build, clothing and accessories so the character stays consistent across comic panels. Keep it under 200 words.\n\nName: ${opts.name || 'A character'}\nDescription: ${opts.description || (hasRef ? 'A character based on the reference image' : '')}`;
+	}. Keep the tags consistent across comic panels. Output booru tags only, comma-separated, under 60 tags.\n\nName: ${opts.name || 'A character'}\nDescription: ${opts.description || (hasRef ? 'A character based on the reference image' : '')}`;
 
 	const messages: llm.ChatMessage[] = [
 		{ role: 'system', content: systemContent },
@@ -581,7 +734,13 @@ export async function generateCharacterStylePrompt(opts: StylePromptOptions): Pr
 				: userText
 		}
 	];
-	const options: llm.ChatOptions = { maxTokens: 300, temperature: 0.7 };
+	// Generous budget: free reasoning models may spend several hundred tokens
+	// on hidden reasoning before emitting the tag line.
+	const options: llm.ChatOptions = {
+		maxTokens: 1200,
+		temperature: 0.35,
+		...(entry.provider === 'openrouter' ? { reasoning: { max_tokens: 256 } } : {})
+	};
 
 	let content: string;
 	try {
@@ -592,8 +751,18 @@ export async function generateCharacterStylePrompt(opts: StylePromptOptions): Pr
 			content = await llm.chatWithEntry(
 				entry,
 				[
-					{ role: 'system', content: 'You are an expert at writing image generation prompts for character design.' },
-					{ role: 'user', content: userText.replace(' based on this description and the attached reference image', ' based on this description') }
+					{
+						role: 'system',
+						content:
+							'You are an expert anime/manhwa character designer and Danbooru tagger. Convert the description into one compact comma-separated line of lowercase Danbooru-style booru tags — no sentences, no labels, no markdown.'
+					},
+					{
+						role: 'user',
+						content: userText.replace(
+							' from this description and the attached reference image',
+							' from this description'
+						)
+					}
 				],
 				options
 			);
@@ -602,5 +771,12 @@ export async function generateCharacterStylePrompt(opts: StylePromptOptions): Pr
 		}
 	}
 
-	return content.replace(/^["']|["']$/g, '').trim();
+	return content
+		.replace(/```(?:text|tags)?/gi, '')
+		.replace(/```/g, '')
+		.replace(/^\s*(?:tags|booru tags|design)\s*:\s*/i, '')
+		.replace(/[\r\n]+/g, ', ')
+		.replace(/^["']|["']$/g, '')
+		.replace(/\s*,\s*/g, ', ')
+		.trim();
 }

@@ -31,6 +31,7 @@
 	let comfyCfg = $state(7);
 	let comfyClipSkip = $state(-2);
 	let negativePrompt = $state('');
+	let comfyPromptStyle = $state<'booru' | 'prose'>('booru');
 
 	$effect(() => {
 		db.getConfig().then((cfg) => {
@@ -42,6 +43,7 @@
 			comfyCfg = cfg.comfyCfg ?? 7;
 			comfyClipSkip = cfg.comfyClipSkip ?? -2;
 			negativePrompt = cfg.negativePrompt ?? '';
+			comfyPromptStyle = cfg.comfyPromptStyle === 'prose' ? 'prose' : 'booru';
 		});
 	});
 
@@ -162,7 +164,8 @@
 			comfySteps,
 			comfyCfg,
 			comfyClipSkip,
-			negativePrompt
+			negativePrompt,
+			comfyPromptStyle
 		}).then((c) => (config = c));
 	}
 
@@ -733,6 +736,20 @@
 									placeholder="Clear to use built-in comic negative prompt…"
 									class="w-full bg-input-background border border-border text-foreground placeholder:text-muted-foreground/60 text-xs rounded-lg px-2 py-1.5 outline-none focus:border-primary/40 resize-none"
 								></textarea>
+							</div>
+							<div>
+								<label for="comfy-prompt-style" class="text-[10px] text-muted-foreground block mb-1"
+									>Comic prompt format</label
+								>
+								<select
+									id="comfy-prompt-style"
+									bind:value={comfyPromptStyle}
+									onchange={saveDefaults}
+									class="w-full bg-input-background border border-border text-foreground text-xs h-8 rounded-lg px-2 outline-none focus:border-primary/40"
+								>
+									<option value="booru">Booru tags — Illustrious / Pony / NoobAI</option>
+									<option value="prose">Prose — SDXL / Flux / NIM models</option>
+								</select>
 							</div>
 							<p class="text-[10px] text-muted-foreground/60">
 								Clip skip -2 suits most Illustrious / Pony / NoobAI anime checkpoints; use -1 for

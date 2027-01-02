@@ -4,7 +4,7 @@
    ══════════════════════════════════════════ */
 
 import type { Story, ContextCard, StorySettings } from '$lib/types';
-import type { Comic, ComicPanel, Character } from './db';
+import type { Comic, ComicPanel, Character, PanelPlacement } from './db';
 import { uuid } from '$lib/utils';
 import * as db from './db';
 
@@ -231,6 +231,8 @@ export async function addPanel(
 		shotType?: string;
 		composition?: string;
 		mustShow?: string[];
+		placements?: PanelPlacement[];
+		tags?: string[];
 		prompt?: string;
 		imageBase64?: string;
 		aspectRatio?: string;
@@ -247,6 +249,8 @@ export async function addPanel(
 		shotType: data.shotType || '',
 		composition: data.composition || '',
 		mustShow: data.mustShow || [],
+		placements: data.placements || [],
+		tags: data.tags || [],
 		prompt: data.prompt || '',
 		imageBase64: data.imageBase64 || '',
 		aspectRatio: data.aspectRatio || '3:4',
